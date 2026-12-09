@@ -1,5 +1,5 @@
 from datetime import timedelta
-from django.db.models import Sum, F, Count, DecimalField
+from django.db.models import Sum, F, Count, DecimalField, Q
 from django.db.models.functions import TruncDate, Coalesce
 from django.utils import timezone
 from sales.models import SalesOrder, SaleItem, Customer, Payment, CustomerLedger
@@ -216,14 +216,14 @@ def get_branch_eod_report(*, user, branch_id: str, target_date: str = None):
     else:
         report_date = timezone.now().date()
 
-    # 1. Base Querysets
+    # 1. Base Querysets (completed orders only)
     sales_qs = SalesOrder.objects.filter(
         tenant=user.tenant,
         branch_id=branch_id,
         created_at__date=report_date,
         status="Completed"
     )
-    
+
     sale_items_qs = SaleItem.objects.filter(
         order__tenant=user.tenant,
         order__branch_id=branch_id,
@@ -231,7 +231,33 @@ def get_branch_eod_report(*, user, branch_id: str, target_date: str = None):
         order__status="Completed"
     )
 
-    #  Revenue, Profit, and Cashiers
+    # Voided orders: shown in the report, kept out of the completed figures
+    voided_orders_qs = SalesOrder.objects.filter(
+        tenant=user.tenant,
+        branch_id=branch_id,
+        created_at__date=report_date,
+        status="Voided"
+    ).select_related('user')
+
+    voided_totals = voided_orders_qs.aggregate(
+        total=Coalesce(Sum('total_amount'), Decimal('0.00'), output_field=DecimalField()),
+        count=Count('id')
+    )
+
+    voided_orders = [
+        {
+            "receipt_id": order.id,
+            "total_amount": order.total_amount,
+            "amount_paid": order.amount_paid,
+            "customer": order.customer_snapshot.get("name", "Walk-in"),
+            "cashier": order.user.get_full_name() or order.user.email,
+            "time": order.created_at.strftime("%I:%M %p"),
+            "status": "Voided",
+        }
+        for order in voided_orders_qs
+    ]
+
+    # 2. Revenue, Profit, and Cashiers
     sales_aggregates = sales_qs.aggregate(
         total_revenue=Coalesce(Sum('total_amount'), Decimal('0.00'), output_field=DecimalField()),
         cashier_count=Count('user', distinct=True)
@@ -246,41 +272,56 @@ def get_branch_eod_report(*, user, branch_id: str, target_date: str = None):
 
     total_profit = actual_revenue - total_cogs
 
-
-    #  Breakdown of Items Sold
+    # Breakdown of Items Sold
     items_breakdown = list(sale_items_qs.values(
         product_name=F('product__name')
     ).annotate(
         total_quantity=Sum('quantity'),
         total_revenue=Sum('subtotal'),
-        total_cost=Sum(F('quantity')* F('cost_price_at_sale')),
-        item_profit = Sum('subtotal')-Sum(F('quantity')* F('cost_price_at_sale'))
+        total_cost=Sum(F('quantity') * F('cost_price_at_sale')),
+        item_profit=Sum('subtotal') - Sum(F('quantity') * F('cost_price_at_sale'))
     ).order_by('-total_quantity'))
 
-    
-
-
-    # 4. Expected Cash by Payment Method
+    # 4. Payments
     payments_qs = Payment.objects.filter(
         tenant=user.tenant,
         branch_id=branch_id,
         created_at__date=report_date
     )
-    payment_breakdown = list(payments_qs.values('method','transaction_type').annotate(
-        total_amount=Sum('amount')
-    ))
 
-    # 5. Total Debt Repayment Made
-    debt_repayments = CustomerLedger.objects.filter(
-        tenant=user.tenant,
-        branch_id = branch_id,
-        transaction_type=CustomerLedger.TransactionType.PAYMENT, 
-        created_at__date=report_date
-    ).aggregate(
-        total_repaid=Coalesce(Sum('amount'), Decimal('0.00'), output_field=DecimalField())
+    # Completed payments only: same row shape the frontend already reads
+    payment_breakdown = list(
+        payments_qs.filter(status=Payment.Status.COMPLETED)
+        .values('method', 'transaction_type')
+        .annotate(total_amount=Sum('amount'))
     )
 
-    # 6. Price Changes During the Day 
+    # Voided payments, returned separately
+    voided_payment_breakdown = list(
+        payments_qs.filter(status=Payment.Status.VOIDED)
+        .values('method', 'transaction_type')
+        .annotate(total_amount=Sum('amount'))
+    )
+
+    # Sales payments split into collected vs voided
+    payment_totals = payments_qs.filter(
+        transaction_type=Payment.Transactiontype.SALES
+    ).aggregate(
+        collected=Coalesce(Sum('amount', filter=Q(status=Payment.Status.COMPLETED)), Decimal('0.00'), output_field=DecimalField()),
+        voided=Coalesce(Sum('amount', filter=Q(status=Payment.Status.VOIDED)), Decimal('0.00'), output_field=DecimalField()),
+    )
+
+    # 5. Debt repayments, net of reversals recorded on this date
+    debt_totals = CustomerLedger.objects.filter(
+        tenant=user.tenant,
+        branch_id=branch_id,
+        created_at__date=report_date
+    ).aggregate(
+        repaid=Coalesce(Sum('amount', filter=Q(transaction_type=CustomerLedger.TransactionType.PAYMENT)), Decimal('0.00'), output_field=DecimalField()),
+        reversed_total=Coalesce(Sum('amount', filter=Q(transaction_type=CustomerLedger.TransactionType.REVERSAL)), Decimal('0.00'), output_field=DecimalField()),
+    )
+
+    # 6. Price Changes During the Day
     price_changes_qs = ProductPriceHistory.objects.filter(
         tenant=user.tenant,
         created_at__date=report_date
@@ -297,49 +338,41 @@ def get_branch_eod_report(*, user, branch_id: str, target_date: str = None):
         for change in price_changes_qs
     ]
 
-    #credit sales
-    # Part A: Full Credit Sales (Pending) -> The entire order amount is debt
-    pending_debt = SalesOrder.objects.filter(
-        tenant=user.tenant,
-        branch_id=branch_id,
-        created_at__date=report_date,
-        payment_status='Pending'  # Exact match to your model choice
-    ).aggregate(
+    # 7. Credit sales: built from sales_qs so voided orders are excluded
+    pending_debt = sales_qs.filter(payment_status='Pending').aggregate(
         total=Coalesce(Sum('total_amount'), Decimal('0.00'), output_field=DecimalField())
     )['total']
 
-    # Part B: Partial Sales -> Only the unpaid portion is debt
-    # (Total amount minus whatever cash/transfer they actually paid upfront)
-    partial_debt = SalesOrder.objects.filter(
-        tenant=user.tenant,
-        branch_id=branch_id,
-        created_at__date=report_date,
-        payment_status='Partial'  # Exact match to your model choice
-    ).aggregate(
+    partial_debt = sales_qs.filter(payment_status='Partial').aggregate(
         total=Coalesce(Sum(F('total_amount') - F('amount_paid')), Decimal('0.00'), output_field=DecimalField())
     )['total']
 
-    # Combine them for the final EOD figure
     total_credit_sales = pending_debt + partial_debt
 
-
-    # 7. Construct Final Payload
+    # 8. Final Payload
     return {
         "report_date": report_date.strftime("%Y-%m-%d"),
         "branch_id": branch_id,
         "summary": {
+            "gross_sales": actual_revenue + voided_totals['total'],
+            "voided_sales": voided_totals['total'],
+            "voided_count": voided_totals['count'],
             "total_sales_revenue": actual_revenue,
+            "sales_payments_collected": payment_totals['collected'],
+            "sales_payments_voided": payment_totals['voided'],
             "total_cost_of_goods": total_cogs,
             "total_sales_profit": total_profit,
-            "total_debt_repayment_collected": debt_repayments['total_repaid'],
+            "total_debt_repayment_collected": debt_totals['repaid'] - debt_totals['reversed_total'],
+            "total_debt_repayment_reversed": debt_totals['reversed_total'],
             "total_credit_sales": total_credit_sales,
             "number_of_active_cashiers": sales_aggregates['cashier_count'],
         },
         "payment_methods_breakdown": payment_breakdown,
+        "voided_payments_breakdown": voided_payment_breakdown,
+        "voided_orders": voided_orders,
         "items_sold_breakdown": items_breakdown,
         "intra_day_price_changes": price_changes_list
     }
-
 
 
 def get_periodic_report(*, user, branch_id: str = None, start_date: str = None, end_date: str = None):
