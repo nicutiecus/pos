@@ -377,12 +377,12 @@ def get_branch_eod_report(*, user, branch_id: str, target_date: str = None):
 
 def get_periodic_report(*, user, branch_id: str = None, start_date: str = None, end_date: str = None):
 
-    #Date parsing
+    # Date parsing
     if start_date:
         parsed_start_date = parse_date(start_date)
     else:
         parsed_start_date = timezone.now().date()
-        
+
     if end_date:
         parsed_end_date = parse_date(end_date)
     else:
@@ -393,19 +393,27 @@ def get_periodic_report(*, user, branch_id: str = None, start_date: str = None, 
         tenant=user.tenant,
         status="Completed"
     )
-    
+
     sale_items_qs = SaleItem.objects.filter(
         order__tenant=user.tenant,
         order__status="Completed"
+    )
+
+    voided_qs = SalesOrder.objects.filter(
+        tenant=user.tenant,
+        status="Voided"
     )
 
     payments_qs = Payment.objects.filter(
         tenant=user.tenant,
     )
 
-    customer_qs = CustomerLedger.objects.filter(
+    ledger_qs = CustomerLedger.objects.filter(
         tenant=user.tenant,
-        transaction_type=CustomerLedger.TransactionType.PAYMENT, 
+        transaction_type__in=[
+            CustomerLedger.TransactionType.PAYMENT,
+            CustomerLedger.TransactionType.REVERSAL,
+        ],
     )
 
     # branch ID
@@ -415,31 +423,39 @@ def get_periodic_report(*, user, branch_id: str = None, start_date: str = None, 
     if branch_id:
         sales_qs = sales_qs.filter(branch_id=branch_id)
         sale_items_qs = sale_items_qs.filter(order__branch_id=branch_id)
+        voided_qs = voided_qs.filter(branch_id=branch_id)
         payments_qs = payments_qs.filter(branch_id=branch_id)
-        customer_qs = customer_qs.filter(branch_id=branch_id)
-    
+        ledger_qs = ledger_qs.filter(branch_id=branch_id)
 
-    #apply date filters
+    # apply date filters
     if start_date:
         sales_qs = sales_qs.filter(created_at__date__gte=parsed_start_date)
         sale_items_qs = sale_items_qs.filter(order__created_at__date__gte=parsed_start_date)
-        payments_qs= payments_qs.filter(created_at__date__gte=parsed_start_date)
-        customer_qs = customer_qs.filter(created_at__date__gte=parsed_start_date)
+        voided_qs = voided_qs.filter(created_at__date__gte=parsed_start_date)
+        payments_qs = payments_qs.filter(created_at__date__gte=parsed_start_date)
+        ledger_qs = ledger_qs.filter(created_at__date__gte=parsed_start_date)
 
     if end_date:
         sales_qs = sales_qs.filter(created_at__date__lte=parsed_end_date)
         sale_items_qs = sale_items_qs.filter(order__created_at__date__lte=parsed_end_date)
-        payments_qs= payments_qs.filter(created_at__date__lte=parsed_end_date)
-        customer_qs = customer_qs.filter(created_at__date__gte=parsed_end_date)
+        voided_qs = voided_qs.filter(created_at__date__lte=parsed_end_date)
+        payments_qs = payments_qs.filter(created_at__date__lte=parsed_end_date)
+        ledger_qs = ledger_qs.filter(created_at__date__lte=parsed_end_date)
 
-    #  Revenue, Profit, and Cashiers
+    # 2. Voided orders (shown in the report, kept out of the completed figures)
+    voided_totals = voided_qs.aggregate(
+        total=Coalesce(Sum('total_amount'), Decimal('0.00'), output_field=DecimalField()),
+        count=Count('id')
+    )
+
+    # 3. Revenue, Profit, and Cashiers
     sales_aggregates = sales_qs.aggregate(
         total_revenue=Coalesce(Sum('total_amount'), Decimal('0.00'), output_field=DecimalField()),
         cashier_count=Count('user', distinct=True)
     )
     actual_revenue = sales_aggregates['total_revenue']
 
-    # 3. Total Cost of Goods Sold (Item Level)
+    # 4. Total Cost of Goods Sold (Item Level)
     cogs_aggregates = sale_items_qs.aggregate(
         total_cost=Coalesce(Sum(F('quantity') * F('cost_price_at_sale')), Decimal('0.00'), output_field=DecimalField())
     )
@@ -447,65 +463,76 @@ def get_periodic_report(*, user, branch_id: str = None, start_date: str = None, 
 
     total_profit = actual_revenue - total_cogs
 
-
-    #  Breakdown of Items Sold
+    # Breakdown of Items Sold
     items_breakdown = list(sale_items_qs.values(
         product_name=F('product__name')
     ).annotate(
         total_quantity=Sum('quantity'),
         total_revenue=Sum('subtotal'),
-        total_cost=Sum(F('quantity')* F('cost_price_at_sale')),
-        item_profit = Sum('subtotal')-Sum(F('quantity')* F('cost_price_at_sale'))
+        total_cost=Sum(F('quantity') * F('cost_price_at_sale')),
+        item_profit=Sum('subtotal') - Sum(F('quantity') * F('cost_price_at_sale'))
     ).order_by('-total_quantity'))
 
-    
-
-
-    # 4. Expected Cash by Payment Method
-
-    
-    payment_breakdown = list(payments_qs.values('method','transaction_type').annotate(
-        total_amount=Sum('amount')
-    ))
-
-    # 5. Total Debt Repayment Made
-
-
-    debt_repayments = customer_qs.aggregate(
-        total_repaid=Coalesce(Sum('amount'), Decimal('0.00'), output_field=DecimalField())
+    # 5. Payments
+    # Completed payments only: same row shape as before
+    payment_breakdown = list(
+        payments_qs.filter(status=Payment.Status.COMPLETED)
+        .values('method', 'transaction_type')
+        .annotate(total_amount=Sum('amount'))
     )
 
-    #credit sales
-    # Part A: Full Credit Sales (Pending) -> The entire order amount is debt
-    sales_qs_credit=sales_qs.filter(payment_status='Pending')
-    pending_debt = sales_qs_credit.aggregate(
+    # Voided payments, returned separately
+    voided_payment_breakdown = list(
+        payments_qs.filter(status=Payment.Status.VOIDED)
+        .values('method', 'transaction_type')
+        .annotate(total_amount=Sum('amount'))
+    )
+
+    # Sales payments split into collected vs voided
+    payment_totals = payments_qs.filter(
+        transaction_type=Payment.Transactiontype.SALES
+    ).aggregate(
+        collected=Coalesce(Sum('amount', filter=Q(status=Payment.Status.COMPLETED)), Decimal('0.00'), output_field=DecimalField()),
+        voided=Coalesce(Sum('amount', filter=Q(status=Payment.Status.VOIDED)), Decimal('0.00'), output_field=DecimalField()),
+    )
+
+    # 6. Debt repayments, net of reversals recorded in this period
+    debt_totals = ledger_qs.aggregate(
+        repaid=Coalesce(Sum('amount', filter=Q(transaction_type=CustomerLedger.TransactionType.PAYMENT)), Decimal('0.00'), output_field=DecimalField()),
+        reversed_total=Coalesce(Sum('amount', filter=Q(transaction_type=CustomerLedger.TransactionType.REVERSAL)), Decimal('0.00'), output_field=DecimalField()),
+    )
+
+    # 7. Credit sales (built from sales_qs, so voided orders are excluded)
+    pending_debt = sales_qs.filter(payment_status='Pending').aggregate(
         total=Coalesce(Sum('total_amount'), Decimal('0.00'), output_field=DecimalField())
     )['total']
 
-    # Part B: Partial Sales -> Only the unpaid portion is debt
-    # (Total amount minus whatever cash/transfer they actually paid upfront)
-    sales_qs_partial=sales_qs.filter(payment_status='Partial')
-    partial_debt = sales_qs_partial.aggregate(
+    partial_debt = sales_qs.filter(payment_status='Partial').aggregate(
         total=Coalesce(Sum(F('total_amount') - F('amount_paid')), Decimal('0.00'), output_field=DecimalField())
     )['total']
 
-    # Combine them for the final EOD figure
     total_credit_sales = pending_debt + partial_debt
 
-
-    # 7. Construct Final Payload
+    # 8. Final Payload
     return {
         "start_date": parsed_start_date.strftime("%Y-%m-%d"),
         "end_date": parsed_end_date.strftime("%Y-%m-%d"),
         "branch_id": branch_id,
         "summary": {
+            "gross_sales": actual_revenue + voided_totals['total'],
+            "voided_sales": voided_totals['total'],
+            "voided_count": voided_totals['count'],
             "total_sales_revenue": actual_revenue,
+            "sales_payments_collected": payment_totals['collected'],
+            "sales_payments_voided": payment_totals['voided'],
             "total_cost_of_goods": total_cogs,
             "total_sales_profit": total_profit,
-            "total_debt_repayment_collected": debt_repayments['total_repaid'],
+            "total_debt_repayment_collected": debt_totals['repaid'] - debt_totals['reversed_total'],
+            "total_debt_repayment_reversed": debt_totals['reversed_total'],
             "total_credit_sales": total_credit_sales,
             "number_of_active_cashiers": sales_aggregates['cashier_count'],
         },
         "payment_methods_breakdown": payment_breakdown,
+        "voided_payments_breakdown": voided_payment_breakdown,
         "items_sold_breakdown": items_breakdown,
     }
