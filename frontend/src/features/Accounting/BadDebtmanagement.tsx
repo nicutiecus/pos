@@ -167,7 +167,7 @@ const BadDebtManagement: React.FC = () => {
           <input
             type="date"
             value={endDate}
-            onChange={(e) => {setStartDate(e.target.value);
+            onChange={(e) => {setEndDate(e.target.value);
                 setCurrentPage(1)
             }}
             className="border border-gray-300 rounded-lg p-2 text-sm outline-none focus:border-blue-500"
