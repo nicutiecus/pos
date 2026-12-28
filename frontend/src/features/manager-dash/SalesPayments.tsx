@@ -4,7 +4,7 @@ import api from '../../api/axiosInstance';
 // --- Interfaces ---
 export interface Payment {
   id: string | number;
-  transaction_type: 'Sales' | 'Debt Payment' | 'Refund';
+  transaction_type: 'Sales' | 'Debt Payment' | 'Refund' | 'Bad Debt Recovery';
   method: string;
   amount: string | number;
   reference_code: string | null;
@@ -109,6 +109,8 @@ const SalesPayments: React.FC = () => {
         return <span className="px-2 py-1 text-[10px] font-bold uppercase rounded-full bg-green-100 text-green-800 border border-green-200">Sales</span>;
       case 'Debt Payment':
         return <span className="px-2 py-1 text-[10px] font-bold uppercase rounded-full bg-blue-100 text-blue-800 border border-blue-200">Debt Payment</span>;
+      case 'Bad Debt Recovery':
+        return <span className="px-2 py-1 text-[10px] font-bold uppercase rounded-full bg-purple-100 text-purple-800 border border-purple-200">Bad Debt Recovery</span>;
       case 'Refund':
         return <span className="px-2 py-1 text-[10px] font-bold uppercase rounded-full bg-red-100 text-red-800 border border-red-200">Refund</span>;
       default:
@@ -123,7 +125,7 @@ const SalesPayments: React.FC = () => {
       <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-200 flex flex-col xl:flex-row justify-between items-start xl:items-center gap-4">
         <div className="w-full xl:w-auto shrink-0">
           <h2 className="text-2xl font-black text-gray-800 tracking-tight">Payments Ledger</h2>
-          <p className="text-sm text-gray-500">Track all sales, debt repayments, and refunds.</p>
+          <p className="text-sm text-gray-500">Track all sales, debt repayments, bad debt recoveries, and refunds.</p>
         </div>
         
         <div className="flex flex-wrap w-full xl:w-auto gap-3 items-center justify-start xl:justify-end">

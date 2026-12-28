@@ -178,6 +178,17 @@ const FinancialReports: React.FC = () => {
                   <div className="flex justify-between font-bold text-sm pt-2 mt-2"><span className="text-gray-800">Total Operating Expenses</span><span className="text-red-600">₦{Number(plData.totals.total_operating_expenses).toLocaleString()}</span></div>
                 </div>
 
+                {/* Bad Debt Expense */}
+                {(plData.bad_debt_expenses?.length > 0 || Number(plData.totals.total_bad_debt_expenses) > 0) && (
+                  <div>
+                    <h3 className="text-lg font-bold text-gray-800 border-b pb-2 mb-3">Bad Debt Expense</h3>
+                    {(plData.bad_debt_expenses || []).map((acc: any) => (
+                      <div key={acc.id} className="flex justify-between text-sm py-1 border-b border-gray-50"><span className="text-gray-600">{acc.code} - {acc.name}</span><span className="font-medium">₦{Number(acc.net_balance).toLocaleString()}</span></div>
+                    ))}
+                    <div className="flex justify-between font-bold text-sm pt-2 mt-2"><span className="text-gray-800">Total Bad Debt Expense</span><span className="text-red-600">₦{Number(plData.totals.total_bad_debt_expenses).toLocaleString()}</span></div>
+                  </div>
+                )}
+
                 {/* Operating Profit */}
                 <div className="flex justify-between font-black text-sm pt-3 mt-2 border-t border-gray-200 bg-gray-50 p-3 rounded">
                   <span className="text-gray-800">Operating Profit (EBIT)</span>

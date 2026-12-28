@@ -1,4 +1,5 @@
 import React, { useState, useEffect, type ChangeEvent, type FormEvent } from 'react';
+import { toast } from 'sonner';
 import api from '../../api/axiosInstance';
 import { isAxiosError } from 'axios';
 
@@ -50,7 +51,7 @@ const EditablePriceCell: React.FC<EditablePriceCellProps> = ({ productId, initia
     const numericPrice = Number(price);
     
     if (isNaN(numericPrice) || numericPrice < 0) {
-      alert("Please enter a valid price.");
+      toast.error("Please enter a valid price.");
       return;
     }
     
@@ -68,7 +69,7 @@ const EditablePriceCell: React.FC<EditablePriceCellProps> = ({ productId, initia
       onSuccess(String(numericPrice));
       setIsEditing(false);
     } catch (err: any) {
-      alert(`Failed to update price: ${err.response?.data?.message || err.message}`);
+      toast.error(`We could not update the price: ${err.response?.data?.message || err.message}`);
       setPrice(String(initialPrice));
     } finally {
       setIsSaving(false);
@@ -238,7 +239,7 @@ const ProductList: React.FC = () => {
         sub_unit_ratio: '1.00', attributesStr: '' 
       });
 
-      alert("Product Created Successfully!");
+      toast.success("Product created successfully.");
       
     } catch (err) {
        if (isAxiosError(err)) {

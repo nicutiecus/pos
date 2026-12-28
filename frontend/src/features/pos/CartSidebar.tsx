@@ -1,8 +1,10 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { createPortal } from 'react-dom'; // <-- Import createPortal
+import { useReactToPrint } from 'react-to-print';
 import { useAppSelector, useAppDispatch } from '../../store/hooks';
 import { decreaseQuantity, addToCart, clearCart } from '../../store/slices/cartSlice';
 import PaymentModal from './PaymentModal';
+import { ReceiptTemplate, type ReceiptData } from './ReceiptTemplate';
 
 interface CartSidebarProps {
   onClose: () => void;
@@ -13,6 +15,20 @@ const CartSidebar: React.FC<CartSidebarProps> = ({ onClose }) => {
   const { items, totalAmount } = useAppSelector((state) => state.cart);
   const [isPaymentModalOpen, setPaymentModalOpen] = useState(false);
   const [discount, setDiscount] = useState<number | ''>('');
+  const [printData, setPrintData] = useState<ReceiptData | null>(null);
+  const receiptRef = useRef<HTMLDivElement>(null);
+
+  const triggerPrint = useReactToPrint({
+    contentRef: receiptRef,
+    documentTitle: 'POS_Receipt',
+    onAfterPrint: () => setPrintData(null),
+  });
+
+  const handleSaleComplete = (receipt: ReceiptData) => {
+    setPrintData(receipt);
+    // Let the hidden receipt render, then open the print popup automatically.
+    setTimeout(() => triggerPrint(), 150);
+  };
 
   const increaseQty = (item: any) => {
     dispatch(addToCart({ ...item }));
@@ -120,10 +136,16 @@ const CartSidebar: React.FC<CartSidebarProps> = ({ onClose }) => {
         <PaymentModal 
           total={totalAmount}
           discountAmount={safeDiscount}
-          onClose={() => setPaymentModalOpen(false)} 
+          onClose={() => setPaymentModalOpen(false)}
+          onSaleComplete={handleSaleComplete}
         />,
         document.body
       )}
+
+      {/* Hidden receipt rendered for automatic printing after a sale */}
+      <div style={{ display: 'none' }}>
+        <ReceiptTemplate ref={receiptRef} data={printData} />
+      </div>
     </>
   );
 };

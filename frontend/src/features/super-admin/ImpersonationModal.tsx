@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { toast } from 'sonner';
 import api from '../../api/axiosInstance';
 
 export interface Branch {
@@ -47,7 +48,7 @@ const ImpersonationModal: React.FC<ImpersonationModalProps> = ({
       window.location.href = '/admin';
       
     } catch (err: any) {
-      alert(err.response?.data?.error || "Failed to initiate impersonation.");
+      toast.error(err.response?.data?.error || "We could not start impersonation. Please try again.");
       console.error(err);
       setIsImpersonating(false);
     }

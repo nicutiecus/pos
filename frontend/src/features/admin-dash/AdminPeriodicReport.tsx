@@ -28,6 +28,7 @@ export interface PeriodicReportData {
     sales_payments_collected?: number;
     sales_payments_voided?: number;
     total_debt_repayment_reversed?: number;
+    total_bad_debt_recovery_collected?: number;
   };
   payment_methods_breakdown: PaymentMethodTotal[];
   voided_payments_breakdown?: PaymentMethodTotal[];
@@ -108,13 +109,13 @@ const PeriodicReport: React.FC = () => {
 
   // --- MATRIX TRANSFORMATION LOGIC ---
   const paymentMethods = ["POS", "Transfer", "Cash"] as const;
-  const transactionTypes = ["Sales", "Debt Payment"] as const;
+  const transactionTypes = ["Sales", "Debt Payment", "Bad Debt Recovery"] as const;
 
   // Initialize an empty matrix
   const matrixData = {
-    POS: { Sales: 0, "Debt Payment": 0 },
-    Transfer: { Sales: 0, "Debt Payment": 0 },
-    Cash: { Sales: 0, "Debt Payment": 0 },
+    POS: { Sales: 0, "Debt Payment": 0, "Bad Debt Recovery": 0 },
+    Transfer: { Sales: 0, "Debt Payment": 0, "Bad Debt Recovery": 0 },
+    Cash: { Sales: 0, "Debt Payment": 0, "Bad Debt Recovery": 0 },
   };
 
   // Populate the matrix with data from the API
@@ -126,7 +127,8 @@ const PeriodicReport: React.FC = () => {
           pm.method === "Transfer" ||
           pm.method === "Cash") &&
         (pm.transaction_type === "Sales" ||
-          pm.transaction_type === "Debt Payment")
+          pm.transaction_type === "Debt Payment" ||
+          pm.transaction_type === "Bad Debt Recovery")
       ) {
         matrixData[pm.method][pm.transaction_type] += Number(pm.total_amount);
       }
@@ -278,6 +280,20 @@ const PeriodicReport: React.FC = () => {
                 {Number(
                   reportData.summary?.total_credit_sales || 0,
                 ).toLocaleString()}
+              </p>
+            </div>
+            <div className="bg-white p-5 rounded-xl shadow-sm border border-gray-200 border-l-4 border-l-green-500">
+              <p className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-1">
+                Bad Debt Recovery Collected
+              </p>
+              <p className="text-2xl font-black text-gray-900">
+                ₦
+                {Number(
+                  reportData.summary?.total_bad_debt_recovery_collected || 0,
+                ).toLocaleString()}
+              </p>
+              <p className="text-xs text-gray-500 mt-1">
+                Cash/POS/transfer received on written-off debt
               </p>
             </div>
             <div className="bg-white p-5 rounded-xl shadow-sm border border-gray-200 border-l-4 border-l-red-500">

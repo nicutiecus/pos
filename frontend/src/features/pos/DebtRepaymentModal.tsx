@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { toast } from 'sonner';
 import api from '../../api/axiosInstance';
+import { getApiErrorMessage } from '../../utils/apiError';
 import { useReactToPrint } from 'react-to-print';
 import { ReceiptTemplate, type ReceiptData } from './ReceiptTemplate';
 
@@ -106,13 +108,22 @@ const DebtRepaymentModal: React.FC<Props> = ({ onClose }) => {
         paymentMethod: method
       };
 
+      if (data.warning) {
+        toast.warning(data.message || 'Payment recorded, but not posted to accounting.', {
+          description: data.warning,
+          duration: 10000,
+        });
+      }
+
       setPrintData(receiptPayload);
       
       // Wait a tiny bit for React to render the hidden receipt, then print
       setTimeout(() => triggerPrint(), 150);
       
     } catch (err: any) {
-      alert(`Payment failed: ${err.response?.data?.message || err.message}`);
+      toast.error(
+        getApiErrorMessage(err, 'We could not record this payment. Please try again.')
+      );
     } finally {
       setIsProcessing(false);
     }

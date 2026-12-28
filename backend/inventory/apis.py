@@ -19,7 +19,8 @@ from .services import (receive_stock_service, create_product_service,
 from .selectors import (get_stock_levels, get_expiring_batches, get_categories,
                         get_inventory_logs, get_products_for_tenant, get_product_catalog, get_stock_transfer_logs,
                         get_product_price_history, get_organization_stock_levels, get_inventory_batches,
-                        get_suppliers, get_purchase_orders, get_supplier_payments, get_supplier_ledger
+                        get_suppliers, get_purchase_orders, get_supplier_payments, get_supplier_ledger,
+                        get_low_stock_items
                         )
 from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework.exceptions import ValidationError as DRFValidationError
@@ -65,6 +66,15 @@ class StockReceiveApi(views.APIView):
         except ValidationError as e:
             error_msg = e.message if hasattr(e, 'message') else str(e)
             return Response({"error": error_msg}, status=status.HTTP_400_BAD_REQUEST)
+
+class LowStockApi(views.APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        branch_id = request.GET.get('branch_id')
+        items = get_low_stock_items(user=request.user, branch_id=branch_id)
+        return Response(items, status=status.HTTP_200_OK)
+
 
 class StockLevelApi(views.APIView):
     permission_classes = [IsAuthenticated]

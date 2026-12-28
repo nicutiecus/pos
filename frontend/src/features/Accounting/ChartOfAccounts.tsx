@@ -20,7 +20,7 @@ const SUB_TYPE_CHOICES: Record<string, string[]> = {
   Liability: ['Current Liability', 'Non-Current Liability'],
   Equity: ['Equity'],
   Revenue: ['Sales Revenue','Contra Revenue', 'Other Operating Revenue', 'Other Income'],
-  Expense: ['Cost of Goods Sold', 'Operating Expense', 'Finance Cost', 'Tax Expense', 'Other Expense']
+  Expense: ['Cost of Goods Sold', 'Operating Expense', 'Bad Debt Expense', 'Finance Cost', 'Tax Expense', 'Other Expense']
 };
 
 const ChartOfAccounts: React.FC = () => {

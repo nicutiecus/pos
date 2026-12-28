@@ -32,6 +32,7 @@ class Account(TenantAwareModel):
         # Expense Subtypes
         COGS = 'Cost of Goods Sold', 'Cost of Goods Sold'
         OPERATING_EXPENSE = 'Operating Expense', 'Operating Expense'
+        BAD_DEBT_EXPENSE = 'Bad Debt Expense', 'Bad Debt Expense'
         FINANCE_COST = 'Finance Cost', 'Finance Cost'
         TAX_EXPENSE = 'Tax Expense', 'Tax Expense'
         OTHER_EXPENSE = 'Other Expense', 'Other Expense'
@@ -165,6 +166,33 @@ class AccountingSettings(TenantAwareModel):
     default_wht_payable_account = models.ForeignKey(Account, on_delete=models.SET_NULL, null=True, related_name='+')
     default_tax_expense_account = models.ForeignKey(Account, on_delete=models.SET_NULL, null=True, related_name='+')
     default_tax_payable_account = models.ForeignKey(Account, on_delete=models.SET_NULL, null=True, related_name='+')
+
+    # Bad Debt Accounts
+    default_bad_debt_expense_account = models.ForeignKey(
+        Account,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='+',
+    )
+    default_bad_debt_recovery_account = models.ForeignKey(
+        Account,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='+',
+    )
+
+    # Per-tenant strict switch. When False (default), missing accounting
+    # mappings produce warnings / ledger-only confirmations instead of
+    # blocking sales and write-offs. When True, incomplete setups block.
+    accounting_strict_mode = models.BooleanField(
+        default=False,
+        help_text=(
+            "Block sales and write-offs when accounting is enabled but required "
+            "accounts or opening balances are missing."
+        ),
+    )
     class Meta:
         db_table = 'accounting_settings'
 

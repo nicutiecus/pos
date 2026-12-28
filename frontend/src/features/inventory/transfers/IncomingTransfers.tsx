@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { toast } from 'sonner';
 import api from '../../../api/axiosInstance';
 
 interface TransferRequest {
@@ -39,9 +40,9 @@ const IncomingTransfers: React.FC = () => {
       await api.post('/inventory/transfer/<uuid:transfer_id>/accept/');
       // Remove from list immediately on success
       setTransfers(transfers.filter(t => t.id !== id));
-      alert("Stock received and added to inventory!");
+      toast.success("Stock received and added to inventory.");
     } catch (err) {
-      alert("Failed to acknowledge transfer.");
+      toast.error("We could not acknowledge this transfer. Please try again.");
     } finally {
       setProcessingId(null);
     }

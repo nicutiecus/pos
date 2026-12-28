@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
+import { toast } from 'sonner';
 import api from '../../api/axiosInstance'; 
+import { getApiErrorMessage } from '../../utils/apiError';
 
 interface ReturnGoodsModalProps {
   isOpen: boolean;
@@ -81,12 +83,12 @@ export const ReturnGoodsModal: React.FC<ReturnGoodsModalProps> = ({ isOpen, onCl
     e.preventDefault();
     
     if (!branchIdState) {
-        alert("Error: Branch is required to process this return.");
+        toast.error("Please select a branch before processing this return.");
         return;
     }
 
     if (items.length === 0) {
-        alert("Error: You must add at least one item to return.");
+        toast.error("Please add at least one item to return.");
         return;
     }
 
@@ -107,7 +109,7 @@ export const ReturnGoodsModal: React.FC<ReturnGoodsModalProps> = ({ isOpen, onCl
 
       await api.post('/returns/process-returns/', payload);
       
-      alert(`✅ Return processed successfully!\nReceipt: ${receiptId}\nRefunded: ₦${refundAmount.toLocaleString()}`);
+      toast.success("Return processed successfully.", { description: `Receipt: ${receiptId} • Refunded: ₦${refundAmount.toLocaleString()}` });
       
       // Reset form
       setReceiptId('');
@@ -119,7 +121,9 @@ export const ReturnGoodsModal: React.FC<ReturnGoodsModalProps> = ({ isOpen, onCl
 
     } catch (error: any) {
       console.error("Failed to process return:", error);
-      alert(`❌ Failed to process return: ${error.response?.data?.error || error.response?.data?.message || error.message}`);
+      toast.error(
+        getApiErrorMessage(error, 'We could not process this return. Please try again.')
+      );
     } finally {
       setIsSubmitting(false);
     }

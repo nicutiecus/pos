@@ -1,10 +1,12 @@
 from decimal import Decimal
+import logging
 from rest_framework import views, status
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from rest_framework import status as drf_status
 from django.core.exceptions import ValidationError
+from django.http import Http404
 from django.core.cache import cache
 from django.db.models import Sum, Q
 from django.db.models.functions import Coalesce
@@ -13,20 +15,68 @@ from django.utils import timezone
 from .pagination import StandardResultsSetPagination
 from .selectors import (get_sales_list, get_sale_detail, get_customer_ledger, 
                         get_current_shift_data, get_shift_reports, get_shift_report_detail,
-                        get_open_shift_reports, get_sales_payments_list)
+                        get_open_shift_reports, get_sales_payments_list,
+                        get_bad_debt_writeoffs, get_bad_debt_writeoff_detail,
+                        get_customer_branch_debts_for_user,
+                        get_customer_ledger_debt)
 from .serializers import (SalesOrderListSerializer, SalesOrderDetailSerializer, 
                           CreateSaleSerializer, PayDebtSerializer, CustomerLedgerSerializer,
-                          CloseShiftSerializer, ShiftReportSerializer, SalesPaymentListSerializer)
+                          CloseShiftSerializer, ShiftReportSerializer, SalesPaymentListSerializer,
+                          BadDebtWriteOffCreateSerializer, BadDebtWriteOffReverseSerializer,
+                          BadDebtRecoveryCreateSerializer, BadDebtWriteOffListSerializer,
+                          BadDebtWriteOffDetailSerializer, BadDebtWriteOffReversalSerializer,
+                          BadDebtRecoverySerializer)
 
 from .services import (create_sale_service, pay_customer_debt_service, close_shift_service, 
-                       create_void_request, resolve_void_request, reverse_debt_payment_service)
-from .models import SalesOrder, ShiftReport, Payment, CustomerLedger
+                       create_void_request, resolve_void_request, reverse_debt_payment_service,
+                       write_off_customer_debt_service, reverse_bad_debt_writeoff_service,
+                       recover_bad_debt_service, LedgerOnlyConfirmationRequired)
+from .models import SalesOrder, ShiftReport, Payment, CustomerLedger, BadDebtWriteOff
 from common.models import Branch
+from accounting.services import get_sale_accounting_status, is_accounting_enabled
+
+logger = logging.getLogger(__name__)
 
 
 
 
 
+
+
+class SaleAccountingPreflightApi(views.APIView):
+    """POST /api/sales/accounting/preflight/
+
+    Tells the POS whether a sale will be posted to the General Ledger.
+
+    - Accounting not enabled: ready, no warning.
+    - Accounting enabled, core mappings missing: warning in soft mode (sale
+      proceeds but books will not be balanced); blocking error in strict mode.
+    - Accounting enabled, only COGS/Inventory missing: non-blocking warning
+      because the revenue/AR/cash journal is still posted.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        payment_methods = request.data.get('payment_methods') or []
+        if not isinstance(payment_methods, list):
+            payment_methods = []
+
+        status_data = get_sale_accounting_status(
+            tenant=request.user.tenant,
+            payment_methods=payment_methods,
+            has_credit=bool(request.data.get('has_credit')),
+            has_discount=bool(request.data.get('has_discount')),
+        )
+
+        return Response({
+            "accounting_enabled": status_data['accounting_enabled'],
+            "ready": status_data['ready'],
+            "blocking": status_data['blocking'],
+            "missing_accounts": status_data['missing_accounts'],
+            "optional_missing_accounts": status_data['optional_missing_accounts'],
+            "warning": status_data['warning'],
+            "error": status_data['error'],
+        }, status=status.HTTP_200_OK)
 
 
 class CreateSaleApi(views.APIView):
@@ -72,26 +122,27 @@ class CreateSaleApi(views.APIView):
             )
            
 
-            # ADD THIS TO SEE WHAT IS REACHING THE VIEW
-            print("DEBUG ACCOUNTING RESULT:", accounting_result)
-
             response_data = {
                 "id": order.id, 
                 "total_amount": order.total_amount,
                 "status": order.payment_status,
                 "message": "Sale completed successfully."
             }
-            if accounting_result and not accounting_result.get("success"):
-                response_data["warning"]= accounting_result.get("warning")
+            if accounting_result and accounting_result.get("warning"):
+                response_data["warning"] = accounting_result.get("warning")
             cache.set(cache_key, response_data, timeout=86400)
             return Response(response_data, status=status.HTTP_201_CREATED)
 
 
         except ValidationError as e:
-            return Response({"error": e.message}, status=status.HTTP_400_BAD_REQUEST)
-        except Exception as e:
-            # In production, log this error internally
-            return Response({"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+            message = e.messages[0] if getattr(e, 'messages', None) else str(e)
+            return Response({"error": message}, status=status.HTTP_400_BAD_REQUEST)
+        except Exception:
+            logger.exception("Unexpected error while creating sale.")
+            return Response(
+                {"error": "Something went wrong while completing this sale. Please try again."},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
         
 
 
@@ -166,6 +217,7 @@ class PayDebtApi(views.APIView):
             
             return Response({
                 "message": "Payment successful",
+                "warning": getattr(ledger, 'accounting_warning', '') or None,
                 "new_balance": ledger.balance_after,
                 "amount": ledger.amount,
                 "transaction_id": ledger.id,
@@ -173,7 +225,8 @@ class PayDebtApi(views.APIView):
             }, status=status.HTTP_200_OK)
 
         except ValidationError as e:
-            return Response({"error": e.message}, status=status.HTTP_400_BAD_REQUEST)
+            message = e.messages[0] if getattr(e, 'messages', None) else str(e)
+            return Response({"error": message}, status=status.HTTP_400_BAD_REQUEST)
 
 
 
@@ -227,7 +280,10 @@ class ReceiptAPIView(APIView):
             customer_info = {
                 "name": order.customer.name,
                 "phone": order.customer.phone,
-                "current_debt": order.customer.current_debt
+                "current_debt": get_customer_ledger_debt(
+                    tenant=order.tenant,
+                    customer_id=order.customer_id,
+                )
             }
 
         # 🛍️ 4. Format the Items Array
@@ -301,27 +357,40 @@ class ActiveShiftAPIView(APIView):
                 tenant=user.tenant, 
                 processed_by=user, 
                 method='Cash', 
+                transaction_type=Payment.Transactiontype.SALES,
                 created_at__gte=active_shift.start_time
             ).aggregate(total=Coalesce(Sum('amount'), Decimal('0.00')))['total']
 
-            # 2. Calculate Real-Time Cash from Debt Recoveries
+            # 2. Calculate Real-Time Cash from Debt Repayments
             debt_cash = Payment.objects.filter(
                 tenant=user.tenant, 
                 processed_by=user, 
                 method='Cash', 
-                transaction_type=Payment.Transactiontype.DEBT_PAYMENT, # ✅ Added Transaction Type Filter
+                transaction_type=Payment.Transactiontype.DEBT_PAYMENT,
                 created_at__gte=active_shift.start_time
             ).aggregate(total=Coalesce(Sum('amount'), Decimal('0.00')))['total']
-            
-            # 3. Combine for the exact drawer balance
-            real_time_expected_cash = sales_cash + debt_cash
+
+            # 3. Calculate Real-Time Cash from Bad Debt Recoveries
+            bad_debt_cash = Payment.objects.filter(
+                tenant=user.tenant,
+                processed_by=user,
+                method='Cash',
+                transaction_type=Payment.Transactiontype.BAD_DEBT_RECOVERY,
+                created_at__gte=active_shift.start_time
+            ).aggregate(total=Coalesce(Sum('amount'), Decimal('0.00')))['total']
+
+            # 4. Combine for the exact drawer balance
+            real_time_expected_cash = sales_cash + debt_cash + bad_debt_cash
 
             return Response({
                 "status": "active",
                 "shift_code": active_shift.shift_code,
+                "branch_id": active_shift.branch_id,
+                "branch_name": active_shift.branch.name if active_shift.branch else None,
                 "start_time": active_shift.start_time,
-                "expected_cash": real_time_expected_cash, # ✅ Now 100% accurate!
-                "debt_recovery_cash": debt_cash
+                "expected_cash": real_time_expected_cash,
+                "debt_recovery_cash": debt_cash,
+                "bad_debt_recovery_cash": bad_debt_cash,
             })
         
         # No active shift found. Frontend should route them to the "Start Shift" screen.
@@ -387,7 +456,8 @@ class StartShiftAPIView(APIView):
             "message": "Shift started successfully.",
             "shift_code": new_shift.shift_code,
             "start_time": new_shift.start_time,
-            "branch_id": shift_branch.id
+            "branch_id": shift_branch.id,
+            "branch_name": shift_branch.name,
         }, status=drf_status.HTTP_201_CREATED)
     
 
@@ -572,3 +642,231 @@ class ReverseDebtPaymentApi(views.APIView):
             return Response({
                 "error": "An unexpected error occurred while processing the reversal."
             }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+WRITEOFF_ALLOWED_ROLES = ['Admin', 'Super_Admin', 'Tenant_Admin', 'Branch_Manager']
+
+
+def _writeoff_error_message(exc):
+    if hasattr(exc, 'messages') and exc.messages:
+        return exc.messages[0]
+    return getattr(exc, 'message', str(exc))
+
+
+def _can_access_writeoffs(user):
+    return getattr(user, 'role', '') in WRITEOFF_ALLOWED_ROLES or getattr(user, 'is_superuser', False)
+
+
+class CustomerBranchDebtsApi(views.APIView):
+    """GET /api/sales/customers/<customer_id>/branch-debts/"""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, customer_id):
+        if not _can_access_writeoffs(request.user):
+            return Response(
+                {"error": "You do not have permission to view customer branch debt."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        customer, branch_debts = get_customer_branch_debts_for_user(
+            user=request.user,
+            customer_id=customer_id,
+        )
+        total_branch_debt = sum((item['debt'] for item in branch_debts), Decimal('0.00'))
+
+        return Response({
+            "customer_id": customer.id,
+            "customer_name": customer.name,
+            "current_debt": get_customer_ledger_debt(
+                tenant=request.user.tenant,
+                customer_id=customer.id,
+            ),
+            "total_branch_debt": total_branch_debt,
+            "branch_debts": [
+                {
+                    "branch_id": str(item['branch_id']),
+                    "branch_name": item['branch_name'],
+                    "debt": item['debt'],
+                }
+                for item in branch_debts
+            ],
+        }, status=status.HTTP_200_OK)
+
+
+class CustomerWriteOffApi(views.APIView):
+    """POST /api/sales/customers/<customer_id>/write-off/"""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, customer_id):
+        if not _can_access_writeoffs(request.user):
+            return Response({"error": "You do not have permission to write off customer debt."}, status=status.HTTP_403_FORBIDDEN)
+
+        serializer = BadDebtWriteOffCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        try:
+            write_offs = write_off_customer_debt_service(
+                user=request.user,
+                customer_id=customer_id,
+                amount=serializer.validated_data['amount'],
+                reason=serializer.validated_data['reason'],
+                branch_id=serializer.validated_data.get('branch_id'),
+                allocations=serializer.validated_data.get('allocations'),
+                posting_date=serializer.validated_data.get('posting_date'),
+                approved_by_id=serializer.validated_data.get('approved_by_id'),
+                confirm_ledger_only=bool(serializer.validated_data.get('confirm_ledger_only')),
+            )
+            serialized_write_offs = BadDebtWriteOffDetailSerializer(write_offs, many=True).data
+            warning = getattr(write_offs[0], 'accounting_warning', '') if write_offs else ''
+            posted_to_accounting = any(w.journal_entry_id for w in write_offs)
+            accounting_enabled = is_accounting_enabled(request.user.tenant)
+            if len(write_offs) == 1:
+                message = (
+                    "Debt written off successfully."
+                    if posted_to_accounting or not accounting_enabled
+                    else "Debt written off in the customer ledger only."
+                )
+            else:
+                message = (
+                    f"Debt written off successfully across {len(write_offs)} branches."
+                    if posted_to_accounting or not accounting_enabled
+                    else f"Debt written off in the customer ledger only across {len(write_offs)} branches."
+                )
+            return Response({
+                "message": message,
+                "warning": warning or None,
+                "posted_to_accounting": posted_to_accounting,
+                "write_off": serialized_write_offs[0] if serialized_write_offs else None,
+                "write_offs": serialized_write_offs,
+            }, status=status.HTTP_201_CREATED)
+        except LedgerOnlyConfirmationRequired as e:
+            return Response({
+                "error": _writeoff_error_message(e),
+                "confirm_ledger_only_required": True,
+            }, status=status.HTTP_400_BAD_REQUEST)
+        except ValidationError as e:
+            return Response({"error": _writeoff_error_message(e)}, status=status.HTTP_400_BAD_REQUEST)
+        except Http404 as e:
+            return Response({"error": str(e)}, status=status.HTTP_404_NOT_FOUND)
+        except Exception:
+            logger.exception("Unexpected error while processing bad debt request.")
+            return Response(
+                {"error": "Something went wrong while processing this request. Please try again or contact support."},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+
+class BadDebtWriteOffListApi(views.APIView):
+    """GET /api/sales/write-offs/"""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        if not _can_access_writeoffs(request.user):
+            return Response({"error": "You do not have permission to view bad debt write-offs."}, status=status.HTTP_403_FORBIDDEN)
+
+        try:
+            write_offs = get_bad_debt_writeoffs(
+                user=request.user,
+                branch_id=request.query_params.get('branch_id'),
+                status=request.query_params.get('status'),
+                customer_id=request.query_params.get('customer_id'),
+                start_date=request.query_params.get('start_date'),
+                end_date=request.query_params.get('end_date'),
+                search_term=request.query_params.get('search', '').strip() or None,
+            )
+            serializer = BadDebtWriteOffListSerializer(write_offs, many=True)
+            return Response(serializer.data, status=status.HTTP_200_OK)
+        except ValidationError as e:
+            return Response({"error": _writeoff_error_message(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+class BadDebtWriteOffDetailApi(views.APIView):
+    """GET /api/sales/write-offs/<write_off_id>/"""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, write_off_id):
+        if not _can_access_writeoffs(request.user):
+            return Response({"error": "You do not have permission to view bad debt write-offs."}, status=status.HTTP_403_FORBIDDEN)
+
+        write_off = get_bad_debt_writeoff_detail(user=request.user, write_off_id=write_off_id)
+        serializer = BadDebtWriteOffDetailSerializer(write_off)
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+
+class BadDebtWriteOffReverseApi(views.APIView):
+    """POST /api/sales/write-offs/<write_off_id>/reverse/"""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, write_off_id):
+        if not _can_access_writeoffs(request.user):
+            return Response({"error": "You do not have permission to reverse bad debt write-offs."}, status=status.HTTP_403_FORBIDDEN)
+
+        serializer = BadDebtWriteOffReverseSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        try:
+            reversal = reverse_bad_debt_writeoff_service(
+                user=request.user,
+                write_off_id=write_off_id,
+                amount=serializer.validated_data['amount'],
+                reason=serializer.validated_data['reason'],
+                branch_id=serializer.validated_data.get('branch_id'),
+                posting_date=serializer.validated_data.get('posting_date'),
+            )
+            write_off = get_bad_debt_writeoff_detail(user=request.user, write_off_id=write_off_id)
+            return Response({
+                "message": "Write-off reversed successfully.",
+                "warning": getattr(reversal, 'accounting_warning', '') or None,
+                "reversal": BadDebtWriteOffReversalSerializer(reversal).data,
+                "write_off": BadDebtWriteOffDetailSerializer(write_off).data,
+            }, status=status.HTTP_201_CREATED)
+        except ValidationError as e:
+            return Response({"error": _writeoff_error_message(e)}, status=status.HTTP_400_BAD_REQUEST)
+        except Http404 as e:
+            return Response({"error": str(e)}, status=status.HTTP_404_NOT_FOUND)
+        except Exception:
+            logger.exception("Unexpected error while processing bad debt request.")
+            return Response(
+                {"error": "Something went wrong while processing this request. Please try again or contact support."},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+
+class BadDebtRecoveryApi(views.APIView):
+    """POST /api/sales/write-offs/<write_off_id>/recover/"""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, write_off_id):
+        if not _can_access_writeoffs(request.user):
+            return Response({"error": "You do not have permission to record bad debt recoveries."}, status=status.HTTP_403_FORBIDDEN)
+
+        serializer = BadDebtRecoveryCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        try:
+            recovery = recover_bad_debt_service(
+                user=request.user,
+                write_off_id=write_off_id,
+                amount=serializer.validated_data['amount'],
+                method=serializer.validated_data['method'],
+                branch_id=serializer.validated_data.get('branch_id'),
+                notes=serializer.validated_data.get('notes', ''),
+                posting_date=serializer.validated_data.get('posting_date'),
+            )
+            write_off = get_bad_debt_writeoff_detail(user=request.user, write_off_id=write_off_id)
+            return Response({
+                "message": "Bad debt recovery recorded successfully.",
+                "warning": getattr(recovery, 'accounting_warning', '') or None,
+                "recovery": BadDebtRecoverySerializer(recovery).data,
+                "write_off": BadDebtWriteOffDetailSerializer(write_off).data,
+            }, status=status.HTTP_201_CREATED)
+        except ValidationError as e:
+            return Response({"error": _writeoff_error_message(e)}, status=status.HTTP_400_BAD_REQUEST)
+        except Http404 as e:
+            return Response({"error": str(e)}, status=status.HTTP_404_NOT_FOUND)
+        except Exception:
+            logger.exception("Unexpected error while processing bad debt request.")
+            return Response(
+                {"error": "Something went wrong while processing this request. Please try again or contact support."},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )

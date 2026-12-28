@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, Link } from 'react-router-dom';
 import api from '../../api/axiosInstance';
+import WriteOffDebtModal from '../../components/customer/WriteOffDebtModal';
 
 // --- Interfaces ---
 interface Receivable {
@@ -19,6 +20,17 @@ const AccountsReceivable: React.FC = () => {
   const [isLoading, setIsLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
 
+  const userRole = localStorage.getItem('userRole');
+  const branchId = localStorage.getItem('branchId');
+  const isAdmin = userRole === 'Tenant_Admin' || userRole === 'ADMIN' || userRole === 'Super_Admin';
+  const canManageWriteOffs = isAdmin || userRole === 'Branch_Manager';
+  const routePrefix = userRole === 'Tenant_Admin' || userRole === 'ADMIN' || userRole === 'Super_Admin' ? '/admin' : '/manager';
+
+  const [branches, setBranches] = useState<{ id: string | number; name: string }[]>([]);
+  const [isLoadingBranches, setIsLoadingBranches] = useState(false);
+  const [isWriteOffModalOpen, setIsWriteOffModalOpen] = useState(false);
+  const [writeOffCustomer, setWriteOffCustomer] = useState<Receivable | null>(null);
+
   // --- Fetch Data ---
   useEffect(() => {
     const fetchReceivables = async () => {
@@ -36,6 +48,37 @@ const AccountsReceivable: React.FC = () => {
     fetchReceivables();
   }, []);
 
+  useEffect(() => {
+    if (canManageWriteOffs && isAdmin && !branchId) {
+      const fetchBranches = async () => {
+        setIsLoadingBranches(true);
+        try {
+          const res = await api.get('/branches/');
+          setBranches(res.data);
+        } catch (error) {
+          console.error("Failed to fetch branches:", error);
+        } finally {
+          setIsLoadingBranches(false);
+        }
+      };
+      fetchBranches();
+    }
+  }, [canManageWriteOffs, isAdmin, branchId]);
+
+  const handleOpenWriteOff = (customer: Receivable) => {
+    setWriteOffCustomer(customer);
+    setIsWriteOffModalOpen(true);
+  };
+
+  const fetchReceivables = async () => {
+    try {
+      const response = await api.get('/accounting/receivables/');
+      setReceivables(response.data);
+    } catch (err) {
+      console.error("Failed to refresh receivables", err);
+    }
+  };
+
   // --- Derived State & Filtering ---
   const filteredReceivables = useMemo(() => {
     return receivables.filter(r => 
@@ -47,10 +90,6 @@ const AccountsReceivable: React.FC = () => {
   const totalOutstanding = useMemo(() => {
     return receivables.reduce((sum, r) => sum + Number(r.current_debt), 0);
   }, [receivables]);
-
-  // Determine the correct routing prefix based on the user's role
-  const userRole = localStorage.getItem('userRole');
-  const routePrefix = userRole === 'Tenant_Admin' || userRole === 'ADMIN' ? '/admin' : '/manager';
 
   if (isLoading) {
     return <div className="p-10 text-center text-gray-500 font-medium">Loading Receivables...</div>;
@@ -65,7 +104,15 @@ const AccountsReceivable: React.FC = () => {
           <h2 className="text-2xl font-black text-gray-800 tracking-tight">Accounts Receivable</h2>
           <p className="text-sm text-gray-500">Track and manage outstanding customer debts.</p>
         </div>
-        <div className="flex-shrink-0">
+        <div className="flex flex-wrap items-center gap-3 flex-shrink-0">
+            {canManageWriteOffs && (
+              <Link
+                to={`${routePrefix}/accounting/write-offs`}
+                className="bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 px-3 py-2.5 rounded-lg font-bold text-sm transition-colors whitespace-nowrap"
+              >
+                Bad Debt Register
+              </Link>
+            )}
             <input 
               type="text" 
               placeholder="Search customers..." 
@@ -138,13 +185,21 @@ const AccountsReceivable: React.FC = () => {
                           <div className="text-[10px] text-red-500 font-bold uppercase mt-1">Near Limit</div>
                         )}
                       </td>
-                      <td className="px-6 py-4 whitespace-nowrap text-center">
+                      <td className="px-6 py-4 whitespace-nowrap text-center space-x-2">
                         <button
                           onClick={() => navigate(`${routePrefix}/accounting/receivables/${customer.id}`)}
                           className="text-blue-600 hover:text-blue-800 font-bold text-sm bg-blue-50 px-3 py-1 rounded transition-colors border border-blue-100"
                         >
                           View Ledger
                         </button>
+                        {canManageWriteOffs && debt > 0 && (
+                          <button
+                            onClick={() => handleOpenWriteOff(customer)}
+                            className="text-white bg-amber-600 hover:bg-amber-700 font-bold text-sm px-3 py-1 rounded transition-colors"
+                          >
+                            Write Off
+                          </button>
+                        )}
                       </td>
                     </tr>
                   );
@@ -154,6 +209,17 @@ const AccountsReceivable: React.FC = () => {
           </table>
         </div>
       </div>
+
+      <WriteOffDebtModal
+        isOpen={isWriteOffModalOpen}
+        onClose={() => setIsWriteOffModalOpen(false)}
+        onSuccess={fetchReceivables}
+        customer={writeOffCustomer}
+        isAdmin={isAdmin}
+        branches={branches}
+        isLoadingBranches={isLoadingBranches}
+        branchId={branchId}
+      />
 
     </div>
   );

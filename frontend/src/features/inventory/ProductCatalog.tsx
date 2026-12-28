@@ -1,4 +1,5 @@
 import React, { useState, useEffect, type ChangeEvent, type FormEvent } from 'react';
+import { toast } from 'sonner';
 import api from '../../api/axiosInstance';
 //import { isAxiosError } from 'axios';
 
@@ -82,7 +83,7 @@ const ProductCatalog: React.FC = () => {
       setShowCreateForm(false);
       setNewProduct({ name: '', sku: '', price: '', unit: 'carton', low_stock_threshold: 10 });
     } catch (err) {
-      alert("Failed to create product");
+      toast.error("We could not create this product. Please try again.");
     } finally {
       setIsSubmitting(false);
     }
@@ -126,11 +127,11 @@ const ProductCatalog: React.FC = () => {
       setProducts(updatedProducts);
       
       setActiveReceiveId(null); // Close the row
-      alert(`Stock Received Successfully!`);
+      toast.success("Stock received successfully.");
 
     } catch (err) {
       console.error(err);
-      alert("Failed to receive stock. Check console.");
+      toast.error("We could not receive this stock. Please try again.");
     } finally {
       setIsSubmitting(false);
     }

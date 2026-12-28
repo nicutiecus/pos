@@ -1,6 +1,8 @@
+from decimal import Decimal
 from rest_framework import serializers
 from .models import ( Payment, SalesOrder, SaleItem, 
-                    Customer, CustomerLedger, ShiftReport, PaymentMethodChoices)
+                    Customer, CustomerLedger, ShiftReport, PaymentMethodChoices,
+                    BadDebtWriteOff, BadDebtWriteOffReversal, BadDebtRecovery)
 
 class SaleItemDetailSerializer(serializers.ModelSerializer):
     product_name = serializers.CharField(source='product.name', read_only=True)
@@ -81,6 +83,7 @@ class SalesOrderDetailSerializer(serializers.ModelSerializer):
 
 #Customer CRUD Serializer
 class CustomerSerializer(serializers.ModelSerializer):
+    current_debt = serializers.SerializerMethodField()
     branch_specific_debt = serializers.DecimalField(
         source='calculated_branch_debt', 
         max_digits=12, 
@@ -88,11 +91,26 @@ class CustomerSerializer(serializers.ModelSerializer):
         read_only=True,
         default=0.00
     )
+    has_branch_interaction = serializers.BooleanField(read_only=True, default=False)
+
     class Meta:
         
         model = Customer
-        fields = ['id', 'name', 'phone', 'email', 'credit_limit', 'current_debt', 'branch_specific_debt']
-        read_only_fields = ['current_debt'] # Debt is calculated, never set manually
+        fields = [
+            'id', 'name', 'phone', 'email', 'credit_limit', 'current_debt',
+            'branch_specific_debt', 'has_branch_interaction',
+        ]
+
+    def get_current_debt(self, obj):
+        ledger_debt = getattr(obj, 'ledger_debt', None)
+        if ledger_debt is None:
+            from .selectors import get_customer_ledger_debt
+            ledger_debt = get_customer_ledger_debt(
+                tenant=obj.tenant,
+                customer_id=obj.id,
+            )
+        value = Decimal(str(ledger_debt or '0.00')).quantize(Decimal('0.01'))
+        return f"{value:.2f}"
 
 # Pay Debt Input Serializer
 class PayDebtSerializer(serializers.Serializer):
@@ -162,16 +180,25 @@ class SalesPaymentListSerializer(serializers.ModelSerializer):
 
     customer_name = serializers.CharField(source='customer.name', read_only=True)
     branch_name = serializers.CharField(source='branch.name', read_only=True)
-    cashier_name = serializers.DateTimeField(source='processed_by.email', read_only=True)
+    cashier_name = serializers.SerializerMethodField()
+    processed_by_name = serializers.SerializerMethodField()
     formatted_date = serializers.DateTimeField(source='created_at', format="%Y-%m-%d %H:%M")
 
     class Meta:
         model = Payment
         fields = [
-            'id', 'branch_name', 'cashier_name', 
+            'id', 'branch_name', 'cashier_name', 'processed_by_name',
             'customer_name', 'amount', 'method', 'transaction_type',
             'reference_code', 'formatted_date'
         ]
+
+    def get_cashier_name(self, obj):
+        if obj.processed_by:
+            return obj.processed_by.get_full_name() or obj.processed_by.email
+        return None
+
+    def get_processed_by_name(self, obj):
+        return self.get_cashier_name(obj)
 
 
     """def get_payment_method(self, obj):
@@ -183,3 +210,130 @@ class SalesPaymentListSerializer(serializers.ModelSerializer):
         return ", ".join(set(methods)) if methods else "None"
 
         """
+
+
+class BadDebtWriteOffReversalSerializer(serializers.ModelSerializer):
+    branch_name = serializers.CharField(source='branch.name', read_only=True, default=None)
+    created_by_name = serializers.SerializerMethodField()
+    journal_entry_reference = serializers.CharField(source='journal_entry.reference_id', read_only=True, default=None)
+
+    class Meta:
+        model = BadDebtWriteOffReversal
+        fields = [
+            'id', 'amount', 'reason', 'branch', 'branch_name',
+            'journal_entry', 'journal_entry_reference',
+            'created_by', 'created_by_name', 'created_at',
+        ]
+
+    def get_created_by_name(self, obj):
+        if obj.created_by:
+            return obj.created_by.get_full_name() or obj.created_by.email
+        return None
+
+
+class BadDebtRecoverySerializer(serializers.ModelSerializer):
+    branch_name = serializers.CharField(source='branch.name', read_only=True, default=None)
+    received_by_name = serializers.SerializerMethodField()
+    journal_entry_reference = serializers.CharField(source='journal_entry.reference_id', read_only=True, default=None)
+
+    class Meta:
+        model = BadDebtRecovery
+        fields = [
+            'id', 'amount', 'method', 'reference_number', 'notes',
+            'branch', 'branch_name', 'payment',
+            'journal_entry', 'journal_entry_reference',
+            'received_by', 'received_by_name', 'created_at',
+        ]
+
+    def get_received_by_name(self, obj):
+        if obj.received_by:
+            return obj.received_by.get_full_name() or obj.received_by.email
+        return None
+
+
+class BadDebtWriteOffListSerializer(serializers.ModelSerializer):
+    customer_name = serializers.CharField(source='customer.name', read_only=True)
+    branch_name = serializers.CharField(source='branch.name', read_only=True, default=None)
+    created_by_name = serializers.SerializerMethodField()
+    approved_by_name = serializers.SerializerMethodField()
+    journal_entry_reference = serializers.CharField(source='journal_entry.reference_id', read_only=True, default=None)
+    remaining_amount = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    formatted_date = serializers.DateTimeField(source='created_at', format="%Y-%m-%d %H:%M", read_only=True)
+
+    class Meta:
+        model = BadDebtWriteOff
+        fields = [
+            'id', 'reference_number', 'customer', 'customer_name',
+            'branch', 'branch_name', 'amount', 'reversed_amount',
+            'recovered_amount', 'remaining_amount', 'status', 'reason',
+            'debt_before', 'debt_after', 'created_by', 'created_by_name',
+            'approved_by', 'approved_by_name', 'journal_entry',
+            'journal_entry_reference', 'created_at', 'formatted_date',
+        ]
+
+    def get_created_by_name(self, obj):
+        if obj.created_by:
+            return obj.created_by.get_full_name() or obj.created_by.email
+        return None
+
+    def get_approved_by_name(self, obj):
+        if obj.approved_by:
+            return obj.approved_by.get_full_name() or obj.approved_by.email
+        return None
+
+
+class BadDebtWriteOffDetailSerializer(BadDebtWriteOffListSerializer):
+    reversals = BadDebtWriteOffReversalSerializer(many=True, read_only=True)
+    recoveries = BadDebtRecoverySerializer(many=True, read_only=True)
+
+    class Meta(BadDebtWriteOffListSerializer.Meta):
+        fields = BadDebtWriteOffListSerializer.Meta.fields + ['reversals', 'recoveries']
+
+
+class BadDebtWriteOffAllocationSerializer(serializers.Serializer):
+    branch_id = serializers.UUIDField()
+    amount = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal('0.01'))
+
+
+class BadDebtWriteOffCreateSerializer(serializers.Serializer):
+    amount = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal('0.01'))
+    reason = serializers.CharField()
+    branch_id = serializers.UUIDField(required=False, allow_null=True)
+    allocations = BadDebtWriteOffAllocationSerializer(many=True, required=False)
+    posting_date = serializers.DateField(required=False, allow_null=True)
+    approved_by_id = serializers.UUIDField(required=False, allow_null=True)
+    confirm_ledger_only = serializers.BooleanField(required=False, default=False)
+
+    def validate(self, attrs):
+        allocations = attrs.get('allocations')
+        if allocations:
+            if attrs.get('branch_id'):
+                raise serializers.ValidationError(
+                    "Provide either branch_id or allocations, not both."
+                )
+            branch_ids = [str(item['branch_id']) for item in allocations]
+            if len(branch_ids) != len(set(branch_ids)):
+                raise serializers.ValidationError(
+                    "Duplicate branches in allocations are not allowed."
+                )
+            total = sum((item['amount'] for item in allocations), Decimal('0.00'))
+            if total != attrs['amount']:
+                raise serializers.ValidationError(
+                    "Branch allocation amounts must add up to the total write-off amount."
+                )
+        return attrs
+
+
+class BadDebtWriteOffReverseSerializer(serializers.Serializer):
+    amount = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal('0.01'))
+    reason = serializers.CharField()
+    branch_id = serializers.UUIDField(required=False, allow_null=True)
+    posting_date = serializers.DateField(required=False, allow_null=True)
+
+
+class BadDebtRecoveryCreateSerializer(serializers.Serializer):
+    amount = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal('0.01'))
+    method = serializers.ChoiceField(choices=[('Cash', 'Cash'), ('POS', 'POS'), ('Transfer', 'Transfer')])
+    branch_id = serializers.UUIDField(required=False, allow_null=True)
+    notes = serializers.CharField(required=False, allow_blank=True, default='')
+    posting_date = serializers.DateField(required=False, allow_null=True)

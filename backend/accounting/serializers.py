@@ -1,4 +1,5 @@
 from rest_framework import serializers
+from decimal import Decimal
 from .models import Account, AccountingSettings, JournalEntry, JournalEntryLine, FinancialYear, AccountingPeriod
 from sales.models import Customer, CustomerLedger
 from inventory.models import Supplier, SupplierLedger
@@ -26,12 +27,6 @@ class AccountUpdateSerializer(serializers.Serializer):
     description = serializers.CharField(required=False, allow_blank=True)
     is_non_deductible=serializers.BooleanField(default=False)
     is_active = serializers.BooleanField(required=False)
-
-
-class AccountingSettingsSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = AccountingSettings
-        exclude = ['tenant', 'created_at', 'updated_at']
 
 
 class JournalEntryLineSerializer(serializers.ModelSerializer):
@@ -101,9 +96,22 @@ class TrialBalanceSerializer(serializers.ModelSerializer):
 
 
 class ReceivableSerializer(serializers.ModelSerializer):
+    current_debt = serializers.SerializerMethodField()
+
     class Meta:
         model = Customer
         fields = ['id', 'name', 'phone', 'email', 'credit_limit', 'current_debt']
+
+    def get_current_debt(self, obj):
+        ledger_debt = getattr(obj, 'ledger_debt', None)
+        if ledger_debt is None:
+            from sales.selectors import get_customer_ledger_debt
+            ledger_debt = get_customer_ledger_debt(
+                tenant=obj.tenant,
+                customer_id=obj.id,
+            )
+        value = Decimal(str(ledger_debt or '0.00')).quantize(Decimal('0.01'))
+        return f"{value:.2f}"
 
 class CustomerLedgerSerializer(serializers.ModelSerializer):
     class Meta:
@@ -136,9 +144,15 @@ class ReportAccountSerializer(serializers.ModelSerializer):
 
 
 class AccountingSettingsSerializer(serializers.ModelSerializer):
+    strict_mode_locked = serializers.SerializerMethodField()
+
     class Meta:
         model = AccountingSettings
         exclude = ['tenant', 'created_at', 'updated_at']
+
+    def get_strict_mode_locked(self, obj):
+        from .services import is_strict_mode_locked_for_settings
+        return is_strict_mode_locked_for_settings(obj)
 
     def get_fields(self):
         """
@@ -178,3 +192,8 @@ class FinancialYearCreateSerializer(serializers.Serializer):
 
 class AccountingPeriodUpdateSerializer(serializers.Serializer):
     status = serializers.ChoiceField(choices=AccountingPeriod.Status.choices)
+
+
+class OpeningBalancePostSerializer(serializers.Serializer):
+    posting_date = serializers.DateField(required=False, allow_null=True)
+    equity_account_id = serializers.IntegerField(required=False, allow_null=True)

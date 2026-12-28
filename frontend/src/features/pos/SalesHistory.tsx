@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useRef } from 'react';
+import { toast } from 'sonner';
 import api from '../../api/axiosInstance';
 import { useReactToPrint } from 'react-to-print';
 import { ReceiptTemplate, type ReceiptData } from './ReceiptTemplate';
@@ -147,7 +148,7 @@ const SalesHistory: React.FC = () => {
       setTimeout(() => triggerPrint(), 100);
 
     } catch (err) {
-      alert("Failed to prepare receipt.");
+      toast.error("We could not prepare the receipt. Please try again.");
       console.error(err);
     } finally {
       setIsFetchingDetails(false);

@@ -33,6 +33,11 @@ SECRET_KEY = env('SECRET_KEY', default='dummy-key-forbuild')
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = env.bool('DEBUG', default=False)
 
+# When False (safe rollout default), missing accounting mappings never block
+# sales or write-offs: the operational transaction is still recorded and a
+# warning is returned / the entry is recorded without a journal entry.
+# Strict mode is configured per tenant on AccountingSettings.accounting_strict_mode.
+
 ALLOWED_HOSTS = env.list('ALLOWED_HOSTS', default=['localhost', '127.0.0.1'])
 
 

@@ -14,6 +14,8 @@ const api = axios.create({
   headers: {
     'Content-Type': 'application/json',
   },
+  // Never let a dead/unreachable backend leave the UI stuck loading forever.
+  timeout: 15000,
 });
 
 // --- Request Interceptor ---

@@ -6,7 +6,7 @@ from .apis import (StockReceiveApi, StockLevelApi, InventoryLogListApi,
                    RemoveStockAPIView, InventoryBatchListAPIView, CategoryDeleteApi, PurchaseOrderCreateApi,
                    PurchaseOrderListApi, SupplierListCreateApi, SupplierDetailApi, PurchaseOrderDetailApi,
                    PaySupplierCreditApi, SupplierLedgerApi, CancelPurchaseOrderView, UpdateBatchExpiryApi,
-                   SupplierPaymentListApi)
+                   SupplierPaymentListApi, LowStockApi)
 
 urlpatterns = [
     path('purchase-orders/',PurchaseOrderListApi.as_view(), name='cpurchase-order-list'),
@@ -24,6 +24,7 @@ urlpatterns = [
     path('batches/<uuid:batch_id>/', UpdateBatchExpiryApi.as_view(), name='update-batch-expiry'),
     path('remove/', RemoveStockAPIView.as_view(), name='stock-remove'),
     path('levels/organization/', OrganizationStockLevelsAPIView.as_view(), name='stock-levels'),
+    path('low-stock/', LowStockApi.as_view(), name='low-stock'),
     path('levels/<uuid:branch_id>/', StockLevelApi.as_view(), name='stock-levels'),
     path('expiring/<uuid:branch_id>/', ExpiringStockApi.as_view(), name='stock-expiring'),
     path('products/', ProductCreateApi.as_view(), name='product-create'),

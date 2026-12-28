@@ -1,5 +1,8 @@
 import React, { useEffect, useState } from 'react';
+import { isAxiosError } from 'axios';
+import { toast } from 'sonner';
 import api from '../../api/axiosInstance';
+import { getApiErrorMessage } from '../../utils/apiError';
 import { useAppDispatch } from '../../store/hooks';
 import { addToCart } from '../../store/slices/cartSlice';
 import { saveProductsLocally, getLocalProducts } from '../../utils/offlineDb';
@@ -29,15 +32,26 @@ const ProductGrid: React.FC = () => {
   const [searchTerm, setSearchTerm] = useState('');
   const [isLoading, setIsLoading] = useState(true);
   const [isOfflineMode, setIsOfflineMode] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
   
   const branchId = localStorage.getItem('branchId');
 
   useEffect(() => {
     const loadData = async () => {
       setIsLoading(true);
-      try {
-        if (!branchId) throw new Error("Branch ID missing");
+      setError(null);
 
+      if (!branchId) {
+        setIsOfflineMode(false);
+        setError(
+          'No operating branch is selected. Start a shift and choose a branch before using the POS terminal.'
+        );
+        setIsLoading(false);
+        return;
+      }
+
+      try {
         const [catalogRes, stockRes] = await Promise.all([
           api.get('/inventory/catalog/'),
           api.get(`/inventory/levels/${branchId}/`)
@@ -64,6 +78,25 @@ const ProductGrid: React.FC = () => {
         }
 
       } catch (err: any) {
+        const isNetworkFailure =
+          !navigator.onLine ||
+          (isAxiosError(err) && !err.response) ||
+          err?.code === 'ERR_NETWORK' ||
+          err?.code === 'ECONNABORTED';
+
+        if (!isNetworkFailure) {
+          // The server answered (401/403/404/500). Never pretend this is
+          // "offline mode"; show the real problem so it can be fixed.
+          const message = getApiErrorMessage(
+            err,
+            'We could not load the product catalog. Please try again.'
+          );
+          setError(message);
+          toast.error(message);
+          console.error("Failed to load POS catalog:", err);
+          return;
+        }
+
         console.error("Network request failed, falling back to local DB...", err);
         
         try {
@@ -72,10 +105,13 @@ const ProductGrid: React.FC = () => {
                 setProducts(localData);
                 setIsOfflineMode(true); 
             } else {
-                console.error("No local data found. System cannot operate offline yet.");
+                setError(
+                  'You are offline and no products are cached on this device yet.'
+                );
             }
         } catch (fallbackErr: any) { 
             console.error("Failed to retrieve from local DB:", fallbackErr);
+            setError('You are offline and cached products could not be loaded.');
         }
 
       } finally {
@@ -84,7 +120,7 @@ const ProductGrid: React.FC = () => {
     };
 
     loadData();
-  }, [branchId]);
+  }, [branchId, reloadKey]);
 
   const filteredProducts = products.filter(p => 
     p.name.toLowerCase().includes(searchTerm.toLowerCase()) || 
@@ -104,6 +140,23 @@ const ProductGrid: React.FC = () => {
                       <p className="text-xs">You are disconnected. Browsing catalog from local storage.</p>
                   </div>
               </div>
+          </div>
+      )}
+
+      {/* LOAD ERROR (not an offline/network failure) */}
+      {error && !isOfflineMode && (
+          <div className="bg-red-50 border-l-4 border-red-500 text-red-800 p-4 mb-4 rounded shadow-sm flex items-center justify-between gap-3">
+              <div>
+                  <p className="font-bold text-sm">Could not load products</p>
+                  <p className="text-xs mt-1">{error}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReloadKey((k) => k + 1)}
+                className="shrink-0 rounded-lg bg-red-600 px-3 py-2 text-xs font-bold text-white hover:bg-red-700"
+              >
+                Try Again
+              </button>
           </div>
       )}
 

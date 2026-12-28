@@ -3,7 +3,8 @@ from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from .selectors import (get_dashboard_stats, get_sales_chart_data, get_top_selling_products, 
                         get_7_day_revenue_trend, get_branch_eod_report, get_dashboard_metrics,
-                        get_periodic_report)
+                        get_periodic_report, get_today_dashboard_summary,
+                        get_branch_performance_today)
 from rest_framework.views import APIView
 from django.db.models import Sum, F, DecimalField, ExpressionWrapper, Value
 from django.db.models.functions import Coalesce, Cast
@@ -22,6 +23,24 @@ class DashboardStatsApi(views.APIView):
         branch_id = request.GET.get('branch_id')
         stats = get_dashboard_stats(user=request.user, branch_id=branch_id)
         return Response(stats, status=status.HTTP_200_OK)
+
+
+class DashboardSummaryApi(views.APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        branch_id = request.GET.get('branch_id')
+        summary = get_today_dashboard_summary(user=request.user, branch_id=branch_id)
+        return Response(summary, status=status.HTTP_200_OK)
+
+
+class BranchPerformanceApi(views.APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        branch_id = request.GET.get('branch_id')
+        performance = get_branch_performance_today(user=request.user, branch_id=branch_id)
+        return Response(performance, status=status.HTTP_200_OK)
 
 class SalesChartApi(views.APIView):
     permission_classes = [IsAuthenticated]

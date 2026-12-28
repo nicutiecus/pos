@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { toast } from 'sonner';
 import api from '../../api/axiosInstance';
 
 interface ChangePasswordModalProps {
@@ -14,7 +15,7 @@ const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({ userId, userN
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (newPassword.length < 6) {
-      alert("Password must be at least 6 characters.");
+      toast.error("Password must be at least 6 characters.");
       return;
     }
 
@@ -23,10 +24,10 @@ const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({ userId, userN
       await api.patch(`/staff/${userId}/`, {
         password: newPassword
       });
-      alert(`Password for ${userName} has been successfully updated.`);
+      toast.success(`Password for ${userName} has been updated successfully.`);
       onClose();
     } catch (err: any) {
-      alert(`Failed to change password: ${err.response?.data?.message || err.message}`);
+      toast.error(`We could not change the password: ${err.response?.data?.message || err.message}`);
     } finally {
       setIsSubmitting(false);
     }

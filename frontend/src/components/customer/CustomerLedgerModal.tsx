@@ -1,16 +1,19 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { toast } from 'sonner';
 import api from '../../api/axiosInstance';
 import { formatBackendDate } from '../../utils/dateFormatter';
+import { getApiErrorMessage } from '../../utils/apiError';
 import { type Customer } from './CustomerEditModal';
 
 interface LedgerEntry {
   id: string;
   created_at: string;
-  transaction_type: 'Sale' | 'Payment' | 'Refund' | 'Reversal';
+  transaction_type: 'Sale' | 'Payment' | 'Refund' | 'Reversal' | 'Write-Off' | 'Write-Off Reversal' | 'Bad Debt Recovery';
   amount: string;
   payment_method: string;
   balance_after: string;
   reference_id: string;
+  notes?: string | null;
 }
 
 interface CustomerLedgerModalProps {
@@ -25,10 +28,12 @@ interface CustomerLedgerModalProps {
 const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({ isOpen, onClose, customer, isAdmin, branchId, onSuccess }) => {
   const [ledgerData, setLedgerData] = useState<LedgerEntry[]>([]);
   const [isLoadingLedger, setIsLoadingLedger] = useState(false);
+  const [ledgerError, setLedgerError] = useState('');
 
   const fetchLedger = useCallback(async () => {
     if (!customer) return;
     setIsLoadingLedger(true);
+    setLedgerError('');
     try {
       const params = new URLSearchParams();
       if (!isAdmin && branchId) {
@@ -37,8 +42,13 @@ const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({ isOpen, onClo
       const res = await api.get(`/sales/customers/${customer.id}/ledger/?${params.toString()}`);
       setLedgerData(res.data);
     } catch (err) {
-      console.error("Failed to fetch ledger", err);
+      const message = getApiErrorMessage(
+        err,
+        'We could not load this customer ledger. Please try again.'
+      );
       setLedgerData([]);
+      setLedgerError(message);
+      toast.error(message);
     } finally {
       setIsLoadingLedger(false);
     }
@@ -56,7 +66,7 @@ const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({ isOpen, onClo
     if (reason === null) return;
     
     if (!reason.trim()) {
-      alert("A reason is required to reverse a payment.");
+      toast.error('A reason is required to reverse a payment.');
       return;
     }
 
@@ -65,7 +75,7 @@ const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({ isOpen, onClo
         reason: reason.trim()
       });
       
-      alert(`✅ ${response.data.message}`);
+      toast.success(response.data.message || 'Payment reversed successfully.');
       
       await fetchLedger(); 
       
@@ -74,7 +84,9 @@ const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({ isOpen, onClo
       }
       
     } catch (err: any) {
-      alert(`Reversal failed: ${err.response?.data?.error || err.message}`);
+      toast.error(
+        getApiErrorMessage(err, 'We could not reverse this payment. Please try again.')
+      );
     }
   };
 
@@ -89,7 +101,7 @@ const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({ isOpen, onClo
             <p className="text-sm text-gray-500 font-mono">{customer.phone}</p>
           </div>
           <div className="text-right">
-            <div className="text-xs font-bold text-gray-500 uppercase">Current Debt</div>
+            <div className="text-xs font-bold text-gray-500 uppercase">{isAdmin ? 'Current Debt' : 'My Branch Debt'}</div>
             <div className={`text-xl font-bold ${(isAdmin ? customer.current_debt : customer.branch_specific_debt) > 0 ? 'text-red-600' : 'text-green-600'}`}>
               ₦{Number(isAdmin ? customer.current_debt : customer.branch_specific_debt).toLocaleString()}
             </div>
@@ -99,42 +111,68 @@ const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({ isOpen, onClo
         <div className="flex-1 overflow-y-auto p-4">
           {isLoadingLedger ? (
             <div className="text-center text-gray-400 py-10">Loading Ledger History...</div>
+          ) : ledgerError ? (
+            <div className="text-center text-red-600 bg-red-50 border border-red-200 rounded-lg py-6 px-4">
+              {ledgerError}
+            </div>
           ) : ledgerData.length === 0 ? (
             <div className="text-center text-gray-400 py-10 italic">No ledger history found for this customer.</div>
           ) : (
             <div className="space-y-3">
-              {ledgerData.map((entry, idx) => (
-                <div key={idx} className="flex justify-between items-center p-3 border rounded-lg bg-white shadow-sm">
-                  <div>
-                    <div className="text-xs text-gray-400">{formatBackendDate(entry.created_at)}</div>
-                    <div className="font-bold text-sm text-gray-700">
-                      {entry.transaction_type === 'Sale' ? '🛍️ Credit Purchase' : 
-                      entry.transaction_type === 'Payment' ? '💰 Debt Repayment' :
-                      entry.transaction_type === 'Reversal' ? '↩️ Payment Reversal' : 'Refund'}
-                      <span className="ml-2 font-mono text-xs text-gray-400">Ref: {entry.reference_id}</span>
-                    </div>
-                  </div>
-                  
-                  {/* Fix: Grouped right-side elements into a single flex-container */}
-                  <div className="text-right flex flex-col items-end gap-2">
+              {ledgerData.map((entry, idx) => {
+                const entryMeta: Record<string, { label: string; sign: string; color: string }> = {
+                  Sale: { label: '🛍️ Credit Purchase', sign: '+', color: 'text-red-600' },
+                  Payment: { label: '💰 Debt Repayment', sign: '-', color: 'text-green-600' },
+                  Reversal: { label: '↩️ Payment Reversal', sign: '+', color: 'text-red-600' },
+                  'Write-Off': { label: '🧾 Bad Debt Write-Off', sign: '-', color: 'text-amber-600' },
+                  'Write-Off Reversal': { label: '↩️ Write-Off Reversal', sign: '+', color: 'text-red-600' },
+                  'Bad Debt Recovery': { label: '💵 Bad Debt Recovery', sign: '', color: 'text-green-600' },
+                  Refund: { label: '📦 Refund', sign: '+', color: 'text-red-600' },
+                };
+                const meta = entryMeta[entry.transaction_type] || {
+                  label: entry.transaction_type,
+                  sign: '',
+                  color: 'text-gray-600',
+                };
+
+                return (
+                  <div key={idx} className="flex justify-between items-center p-3 border rounded-lg bg-white shadow-sm">
                     <div>
-                      <div className={`font-bold ${entry.transaction_type === 'Payment' ? 'text-green-600' : 'text-red-600'}`}>
-                        {entry.transaction_type === 'Payment' ? '-' : '+'} ₦{Number(entry.amount).toLocaleString()}
+                      <div className="text-xs text-gray-400">{formatBackendDate(entry.created_at)}</div>
+                      <div className="font-bold text-sm text-gray-700">
+                        {meta.label}
+                        <span className="ml-2 font-mono text-xs text-gray-400">Ref: {entry.reference_id}</span>
                       </div>
-                      <p className="text-xs text-gray-500 mt-1 font-medium">Method: {entry.payment_method}</p>
-                      <div className="text-xs text-gray-500">Balance: ₦{Number(entry.balance_after).toLocaleString()}</div>
+                      {entry.notes && (
+                        <div className="text-xs text-gray-500 mt-1 italic max-w-xs truncate" title={entry.notes}>{entry.notes}</div>
+                      )}
                     </div>
-                    {entry.transaction_type === 'Payment' && isAdmin && (
-                        <button 
-                          onClick={() => handleReversePayment(entry.reference_id)}
-                          className="text-[10px] uppercase font-bold text-red-600 border border-red-200 bg-red-50 hover:bg-red-100 px-2 py-1 rounded transition-colors"
-                        >
-                          Reverse
-                        </button>
-                    )}
+
+                    <div className="text-right flex flex-col items-end gap-2">
+                      <div>
+                        <div className={`font-bold ${meta.color}`}>
+                          {meta.sign ? `${meta.sign} ` : ''}₦{Number(entry.amount).toLocaleString()}
+                        </div>
+                        {entry.payment_method && (
+                          <p className="text-xs text-gray-500 mt-1 font-medium">Method: {entry.payment_method}</p>
+                        )}
+                        {entry.transaction_type === 'Bad Debt Recovery' && (
+                          <p className="text-[10px] text-gray-400 font-medium">Written-off debt; customer balance unchanged</p>
+                        )}
+                        <div className="text-xs text-gray-500">Balance: ₦{Number(entry.balance_after).toLocaleString()}</div>
+                      </div>
+                      {entry.transaction_type === 'Payment' && isAdmin && (
+                          <button
+                            onClick={() => handleReversePayment(entry.reference_id)}
+                            className="text-[10px] uppercase font-bold text-red-600 border border-red-200 bg-red-50 hover:bg-red-100 px-2 py-1 rounded transition-colors"
+                          >
+                            Reverse
+                          </button>
+                      )}
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
