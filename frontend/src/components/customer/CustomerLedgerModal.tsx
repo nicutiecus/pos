@@ -6,11 +6,13 @@ import { type Customer } from './CustomerEditModal';
 interface LedgerEntry {
   id: string;
   created_at: string;
-  transaction_type: 'Sale' | 'Payment' | 'Refund' | 'Reversal';
+  transaction_type: 'Sale' | 'Payment' |'Return'| 'Refund' | 'Reversal' | 'ReverSal' | 'Bad Debt Write-Off'| 'Bad Debt Recovery'
+                   | 'Bad Debt Reversal';
   amount: string;
   payment_method: string;
   balance_after: string;
   reference_id: string;
+  notes?: string;
 }
 
 interface CustomerLedgerModalProps {
@@ -49,6 +51,25 @@ const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({ isOpen, onClo
       fetchLedger();
     }
   }, [isOpen, fetchLedger]);
+
+  const getEntryDisplay = (type: LedgerEntry['transaction_type']) => {
+  switch (type) {
+    case 'Sale':
+      return { label: '🛍️ Credit Purchase', sign: '+', color: 'text-red-600' };
+    case 'Payment':
+      return { label: '💰 Debt Repayment', sign: '-', color: 'text-green-600' };
+    case 'Reversal':
+      return { label: '↩️ Payment Reversal', sign: '+', color: 'text-red-600' };
+    case 'Bad Debt Write-Off':
+      return { label: '🧾 Bad Debt Write-Off', sign: '-', color: 'text-orange-600' };
+    case 'Bad Debt Recovery':
+      return { label: '✅ Bad Debt Recovery', sign: '', color: 'text-green-600' };
+    case 'Bad Debt Reversal':
+      return { label: '↩️ Write-Off Reversed', sign: '+', color: 'text-red-600' };
+    default:
+      return { label: type, sign: '-', color: 'text-gray-700' };
+  }
+};
 
   const handleReversePayment = async (paymentId: string) => {
     const reason = window.prompt("Are you sure you want to reverse this payment? Enter a reason (required):");
@@ -103,25 +124,34 @@ const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({ isOpen, onClo
             <div className="text-center text-gray-400 py-10 italic">No ledger history found for this customer.</div>
           ) : (
             <div className="space-y-3">
-              {ledgerData.map((entry, idx) => (
-                <div key={idx} className="flex justify-between items-center p-3 border rounded-lg bg-white shadow-sm">
+              {ledgerData.map((entry, idx) => {
+                const display = getEntryDisplay(entry.transaction_type);
+                return(
+
+                <div key={entry.id || idx} className="flex justify-between items-center p-3 border rounded-lg bg-white shadow-sm">
+                  
                   <div>
                     <div className="text-xs text-gray-400">{formatBackendDate(entry.created_at)}</div>
                     <div className="font-bold text-sm text-gray-700">
-                      {entry.transaction_type === 'Sale' ? '🛍️ Credit Purchase' : 
-                      entry.transaction_type === 'Payment' ? '💰 Debt Repayment' :
-                      entry.transaction_type === 'Reversal' ? '↩️ Payment Reversal' : 'Refund'}
+                      
+                      {display.label}
+                      
                       <span className="ml-2 font-mono text-xs text-gray-400">Ref: {entry.reference_id}</span>
                     </div>
+                    {entry.notes && (
+                      <div className="text-xs text-gray-500 mt-0.5">{entry.notes}</div>
+                    )}
                   </div>
                   
                   {/* Fix: Grouped right-side elements into a single flex-container */}
                   <div className="text-right flex flex-col items-end gap-2">
                     <div>
-                      <div className={`font-bold ${entry.transaction_type === 'Payment' ? 'text-green-600' : 'text-red-600'}`}>
-                        {entry.transaction_type === 'Payment' ? '-' : '+'} ₦{Number(entry.amount).toLocaleString()}
+                      <div className={`font-bold ${display.color}`}>
+                        {display.sign} ₦{Number(entry.amount).toLocaleString()}
                       </div>
+                      {entry.payment_method && (
                       <p className="text-xs text-gray-500 mt-1 font-medium">Method: {entry.payment_method}</p>
+                      )}
                       <div className="text-xs text-gray-500">Balance: ₦{Number(entry.balance_after).toLocaleString()}</div>
                     </div>
                     {entry.transaction_type === 'Payment' && isAdmin && (
@@ -134,7 +164,8 @@ const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({ isOpen, onClo
                     )}
                   </div>
                 </div>
-              ))}
+              )
+            })}
             </div>
           )}
         </div>

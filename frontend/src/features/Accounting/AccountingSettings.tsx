@@ -20,6 +20,9 @@ interface DefaultAccounts {
   default_discount_account: string;
   default_inventory_loss_account: string;
   default_inventory_in_transit_account: string;
+  default_bad_debt_expense_account: string;
+  default_bad_debt_recovery_account: string;
+
   
 }
 
@@ -49,7 +52,9 @@ const AccountingSettings: React.FC = () => {
     default_transfer_account: '',
     default_discount_account:'',
     default_inventory_loss_account: '',
-    default_inventory_in_transit_account: ''
+    default_inventory_in_transit_account: '',
+    default_bad_debt_expense_account: '',
+    default_bad_debt_recovery_account: '',
   });
   const [typeCodes, setTypeCodes] = useState<AccountTypeCodes>({
     asset_prefix: '1000',
@@ -83,6 +88,8 @@ const AccountingSettings: React.FC = () => {
           default_discount_account: data.default_discount_account?.toString() || '',
           default_inventory_in_transit_account: data.default_inventory_in_tranist_account?.toString() || '',
           default_inventory_loss_account: data.default_inventory_loss_account?.toString() || '',
+          default_bad_debt_expense_account: data.default_bad_debt_expense_account?.toString() || '',
+          default_bad_debt_recovery_account: data.default_bad_debt_recovery_account?.toString() || '',
 
         });
         setTypeCodes(settingsRes.data.account_type_codes || {
@@ -323,6 +330,36 @@ const AccountingSettings: React.FC = () => {
                 <select 
                   value={defaultAccounts.default_discount_account || ''} 
                   onChange={(e) => setDefaultAccounts({...defaultAccounts, default_discount_account: e.target.value})}
+                  className="w-full border border-gray-300 p-2.5 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none text-sm"
+                >
+                  <option value="">Select Account...</option>
+                  {availableAccounts.map(acc => (
+                    <option key={acc.id} value={acc.id.toString()}>{acc.code} - {acc.name}</option>
+                  ))}
+                </select>
+              </div>
+              
+               <div>
+                <label className="block text-sm font-bold text-gray-700 mb-1"> Bad debt Write-Off</label>
+                <p className="text-xs text-gray-500 mb-2">Default destination for disounts at sale </p>
+                <select 
+                  value={defaultAccounts.default_bad_debt_expense_account || ''} 
+                  onChange={(e) => setDefaultAccounts({...defaultAccounts, default_bad_debt_expense_account: e.target.value})}
+                  className="w-full border border-gray-300 p-2.5 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none text-sm"
+                >
+                  <option value="">Select Account...</option>
+                  {availableAccounts.map(acc => (
+                    <option key={acc.id} value={acc.id.toString()}>{acc.code} - {acc.name}</option>
+                  ))}
+                </select>
+              </div>
+              
+               <div>
+                <label className="block text-sm font-bold text-gray-700 mb-1"> Bad Debt Recovery</label>
+                <p className="text-xs text-gray-500 mb-2">Default destination for disounts at sale </p>
+                <select 
+                  value={defaultAccounts.default_bad_debt_recovery_account || ''} 
+                  onChange={(e) => setDefaultAccounts({...defaultAccounts, default_bad_debt_recovery_account: e.target.value})}
                   className="w-full border border-gray-300 p-2.5 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none text-sm"
                 >
                   <option value="">Select Account...</option>

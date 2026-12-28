@@ -3,6 +3,7 @@ import api from '../../api/axiosInstance';
 import CustomerEditModal from '../../components/customer/CustomerEditModal';
 import CustomerLedgerModal from '../../components/customer/CustomerLedgerModal';
 import DebtRepaymentModal from '../../components/customer/DebtRepaymentModal';
+import BadDebtWriteOffModal from '../../components/customer/BadDebtWriteOffModal';
 
 // --- Interfaces ---
 export interface Customer {
@@ -54,6 +55,11 @@ const CustomerManagement: React.FC = () => {
 
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
   const [paymentCustomer, setPaymentCustomer] = useState<Customer | null>(null);
+
+  const [isWriteOffModalOpen, setIsWriteOffModalOpen] = useState(false);
+  const [writeOffCustomer, setWriteOffCustomer] = useState<Customer | null>(null);
+  
+
 
   // --- Fetch Data ---
   useEffect(() => {
@@ -124,6 +130,8 @@ const CustomerManagement: React.FC = () => {
     setIsEditModalOpen(true);
   };
 
+
+
   const handleViewLedger = (customer: Customer) => {
     setActiveLedgerCustomer(customer);
     setIsLedgerOpen(true);
@@ -134,6 +142,10 @@ const CustomerManagement: React.FC = () => {
     setIsPaymentModalOpen(true);
   };
 
+  const handleOpenWriteOff = (customer: Customer) => {
+  setWriteOffCustomer(customer);
+  setIsWriteOffModalOpen(true);
+}
   const renderSortIndicator = (field: string) => {
     if (sortField !== field) return <span className="text-gray-300 ml-1">↕</span>;
     return sortOrder === 'asc' ? <span className="text-blue-600 ml-1">↑</span> : <span className="text-blue-600 ml-1">↓</span>;
@@ -230,6 +242,15 @@ const CustomerManagement: React.FC = () => {
                             💳 Pay
                           </button>
                         )}
+                        {isAdmin && Number(customer.current_debt) > 0 && (
+                            <button
+                              onClick={() => handleOpenWriteOff(customer)}
+                              className="text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 px-2.5 py-1.5 rounded transition-colors"
+                              title="Write off uncollectible debt"
+                            >
+                              Write Off
+                            </button>
+                          )}
                         <button onClick={() => handleViewLedger(customer)} className="text-blue-600 hover:text-blue-900 bg-blue-50 px-2 py-1 rounded">
                           📓 Ledger
                         </button>
@@ -283,6 +304,7 @@ const CustomerManagement: React.FC = () => {
       <CustomerLedgerModal
         isOpen={isLedgerOpen}
         onClose={() => setIsLedgerOpen(false)}
+        onSuccess={fetchCustomers}
         customer={activeLedgerCustomer}
         isAdmin={isAdmin}
         branchId={branchId}
@@ -297,6 +319,16 @@ const CustomerManagement: React.FC = () => {
         branches={branches}
         isLoadingBranches={isLoadingBranches}
         branchId={branchId}
+      />
+
+      <BadDebtWriteOffModal
+        isOpen={isWriteOffModalOpen}
+        onClose={() => setIsWriteOffModalOpen(false)}
+        onSuccess={fetchCustomers}
+        customer={writeOffCustomer}
+        branches={branches}
+        isLoadingBranches={isLoadingBranches}
+        defaultBranchId={branchId}
       />
 
     </div>

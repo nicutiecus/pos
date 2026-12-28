@@ -1,6 +1,7 @@
 from rest_framework import serializers
 from .models import ( Payment, SalesOrder, SaleItem, 
-                    Customer, CustomerLedger, ShiftReport, PaymentMethodChoices)
+                    Customer, CustomerLedger, ShiftReport, PaymentMethodChoices, BadDebtWriteOff)
+from decimal import Decimal
 
 class SaleItemDetailSerializer(serializers.ModelSerializer):
     product_name = serializers.CharField(source='product.name', read_only=True)
@@ -183,3 +184,64 @@ class SalesPaymentListSerializer(serializers.ModelSerializer):
         return ", ".join(set(methods)) if methods else "None"
 
         """
+
+
+
+
+class BadDebtWriteOffCreateSerializer(serializers.Serializer):
+    customer_id = serializers.CharField(max_length=50)
+    branch_id = serializers.UUIDField(required=False, allow_null=True)
+    amount = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal('0.01'))
+    reason = serializers.CharField(max_length=1000)
+    write_off_date = serializers.DateField(required=False, allow_null=True)
+    suspend_credit = serializers.BooleanField(default=False)
+
+
+class BadDebtRecoverySerializer(serializers.Serializer):
+    branch_id = serializers.UUIDField()
+    amount = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal('0.01'))
+    method = serializers.ChoiceField(choices=['Cash', 'POS', 'Transfer'])
+    notes = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
+    recovery_date = serializers.DateField(required=False, allow_null=True)
+
+
+class BadDebtReversalSerializer(serializers.Serializer):
+    reason = serializers.CharField(max_length=1000)
+
+
+class BadDebtWriteOffListSerializer(serializers.ModelSerializer):
+    customer_name = serializers.CharField(source='customer.name', read_only=True)
+    customer_phone = serializers.CharField(source='customer.phone', read_only=True)
+    branch_name = serializers.CharField(source='branch.name', read_only=True, default=None)
+    approved_by_name = serializers.SerializerMethodField()
+    remaining_unrecovered = serializers.DecimalField(
+        max_digits=12, decimal_places=2, read_only=True
+    )
+
+    class Meta:
+        model = BadDebtWriteOff
+        fields = [
+            'id',
+            'reference_code',
+            'customer',
+            'customer_name',
+            'customer_phone',
+            'branch',
+            'branch_name',
+            'amount',
+            'recovered_amount',
+            'remaining_unrecovered',
+            'write_off_date',
+            'reason',
+            'status',
+            'approved_by_name',
+            'journal_entry',
+            'reversal_reason',
+            'reversed_at',
+            'created_at',
+        ]
+
+    def get_approved_by_name(self, obj):
+        if obj.approved_by:
+            return obj.approved_by.get_full_name() or obj.approved_by.email
+        return "System"

@@ -1180,3 +1180,138 @@ def record_return_accounting(
     )
 
     return {"success": True}
+
+def record_bad_debt_write_off_accounting(
+    *,
+    tenant,
+    branch,
+    reference_id: str,
+    customer_name: str,
+    amount: Decimal,
+    reason: str = "",
+    posting_date=None
+):
+    """
+    Posts a balanced journal entry for a customer bad debt write-off.
+    Debits Bad Debt Expense and Credits Accounts Receivable.
+    """
+    try:
+        settings = tenant.accounting_settings
+    except ObjectDoesNotExist:
+        return {"success": False, "warning": "Accounting settings are not initialized for this tenant."}
+
+    if not posting_date:
+        posting_date = timezone.now().date()
+
+    missing_accounts = []
+    if not settings.default_bad_debt_expense_account:
+        missing_accounts.append("Bad Debt Expense")
+    if not settings.default_ar_account:
+        missing_accounts.append("Accounts Receivable")
+
+    if missing_accounts:
+        warning_msg = (
+            f"Bad debt write-off recorded operationally, but journal entry skipped. "
+            f"Missing account mappings: {', '.join(set(missing_accounts))}."
+        )
+        logger.warning(f"Tenant {tenant.id} missing accounting configs: {missing_accounts}")
+        return {"success": False, "warning": warning_msg}
+
+    description = f"Bad Debt Write-Off - {customer_name} (Ref #{reference_id})"
+    if reason:
+        description = f"{description}: {reason}"
+
+    journal_entry = record_journal_entry(
+        tenant=tenant,
+        branch=branch,
+        reference_id=reference_id,
+        description=description,
+        lines_data=[
+            {
+                'account': settings.default_bad_debt_expense_account,
+                'debit': amount,
+                'credit': Decimal('0.00'),
+            },
+            {
+                'account': settings.default_ar_account,
+                'debit': Decimal('0.00'),
+                'credit': amount,
+            },
+        ],
+        posting_date=posting_date,
+    )
+
+    return {"success": True, "journal_entry": journal_entry}
+
+
+def record_bad_debt_recovery_accounting(
+    *,
+    tenant,
+    branch,
+    reference_id: str,
+    customer_name: str,
+    amount: Decimal,
+    payment_method: str,
+    posting_date=None
+):
+    """
+    Posts a balanced journal entry when previously written-off bad debt is recovered.
+    Debits Cash/POS/Transfer and Credits Bad Debt Recovery (Other Income),
+    falling back to crediting Bad Debt Expense if no dedicated recovery account is mapped.
+    """
+    try:
+        settings = tenant.accounting_settings
+    except ObjectDoesNotExist:
+        return {"success": False, "warning": "Accounting settings are not initialized for this tenant."}
+
+    if not posting_date:
+        posting_date = timezone.now().date()
+
+    missing_accounts = []
+
+    payment_account = None
+    if payment_method == 'Cash':
+        payment_account = settings.default_cash_account
+    elif payment_method == 'POS':
+        payment_account = settings.default_pos_account
+    elif payment_method == 'Transfer':
+        payment_account = settings.default_transfer_account
+    else:
+        raise ValidationError(f"Unknown payment method: {payment_method}")
+
+    if not payment_account:
+        missing_accounts.append(f"{payment_method} Account")
+
+    credit_account = settings.default_bad_debt_recovery_account or settings.default_bad_debt_expense_account
+    if not credit_account:
+        missing_accounts.append("Bad Debt Recovery / Bad Debt Expense")
+
+    if missing_accounts:
+        warning_msg = (
+            f"Bad debt recovery recorded operationally, but journal entry skipped. "
+            f"Missing account mappings: {', '.join(set(missing_accounts))}."
+        )
+        logger.warning(f"Tenant {tenant.id} missing accounting configs: {missing_accounts}")
+        return {"success": False, "warning": warning_msg}
+
+    journal_entry = record_journal_entry(
+        tenant=tenant,
+        branch=branch,
+        reference_id=reference_id,
+        description=f"Bad Debt Recovery - {customer_name} (Ref #{reference_id})",
+        lines_data=[
+            {
+                'account': payment_account,
+                'debit': amount,
+                'credit': Decimal('0.00'),
+            },
+            {
+                'account': credit_account,
+                'debit': Decimal('0.00'),
+                'credit': amount,
+            },
+        ],
+        posting_date=posting_date,
+    )
+
+    return {"success": True, "journal_entry": journal_entry}

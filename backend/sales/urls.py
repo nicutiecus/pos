@@ -2,9 +2,11 @@ from django.urls import path, include
 from .apis import (CreateSaleApi, SalesListApi, SalesDetailApi, 
                    PayDebtApi, CustomerLedgerApi, CloseShiftApi, CurrentShiftApi,
                    ActiveShiftAPIView, StartShiftAPIView, ClosedShiftListApi, ShiftReportDetailApi,
-                   OpenShiftListApi, SalesPaymentListApi, ReverseDebtPaymentApi)
+                   OpenShiftListApi, SalesPaymentListApi, ReverseDebtPaymentApi, BadDebtWriteOffListCreateApi,
+                       BadDebtRecoveryApi, BadDebtReverseApi,)
 from rest_framework.routers import DefaultRouter
 from .views import CustomerViewSet
+
 
 
 router = DefaultRouter()
@@ -13,6 +15,11 @@ router.register(r'customers', CustomerViewSet, basename='customers')
 urlpatterns = [
     # Customer CRUD endpoints (e.g., POST /api/sales/customers/ to add a customer)
     path('', include(router.urls)),
+    #bad debt
+        path('bad-debts/', BadDebtWriteOffListCreateApi.as_view(), name='bad-debt-list-create'),
+        path('bad-debts/<int:write_off_id>/recover/', BadDebtRecoveryApi.as_view(), name='bad-debt-recover'),
+        path('bad-debts/<int:write_off_id>/reverse/', BadDebtReverseApi.as_view(), name='bad-debt-reverse'),
+    
     # Custom Customer Actions
     path('customers/<str:customer_id>/pay-debt/', PayDebtApi.as_view(), name='pay-debt'),
     path('customers/<str:customer_id>/ledger/', CustomerLedgerApi.as_view(), name='customer-ledger'),
@@ -31,7 +38,8 @@ urlpatterns = [
     path('reports/shift/close/', CloseShiftApi.as_view(), name='shift-close'),
     path('reports/closed-shift/', ClosedShiftListApi.as_view(), name='closed-shifts-list'),
     path('reports/open-shift/', OpenShiftListApi.as_view(), name='open-shifts-list'),
-    path('reports/closed-shift/<str:shift_id>/', ShiftReportDetailApi.as_view(), name='shift-detail')
+    path('reports/closed-shift/<str:shift_id>/', ShiftReportDetailApi.as_view(), name='shift-detail'),
+    
 
    
 ]

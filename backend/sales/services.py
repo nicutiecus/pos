@@ -8,11 +8,14 @@ from inventory.models import Product, InventoryBatch, InventoryLog
 from sales.models import SalesOrder, SaleItem, Payment, Customer, CustomerLedger
 import random
 import string
-from .models import ShiftReport
+from .models import ShiftReport, Customer, CustomerLedger, Payment, BadDebtWriteOff
 from .selectors import get_current_shift_data
 from .models import VoidRequest
 from accounting.services import (record_customer_debt_payment_accounting, record_sale_accounting,
-                                 record_void_sale_accounting, reverse_debt_payment_journal_service)
+                                 record_void_sale_accounting, reverse_debt_payment_journal_service,
+                                 record_bad_debt_write_off_accounting, record_bad_debt_recovery_accounting,
+                                reverse_journal_entry_service,)
+from decimal import Decimal
 
 
 
@@ -652,3 +655,282 @@ def reverse_debt_payment_service(*, payment_id: int, user, reason: str = "") -> 
     )
 
     return payment
+
+
+
+
+def _generate_bad_debt_ref(prefix: str) -> str:
+    suffix = ''.join(random.choices(string.ascii_uppercase + string.digits, k=6))
+    return f"{prefix}-{suffix}"
+
+
+@transaction.atomic
+def write_off_bad_debt_service(
+    *,
+    user,
+    customer_id: str,
+    amount: Decimal,
+    reason: str,
+    branch_id: str = None,
+    write_off_date=None,
+    suspend_credit: bool = False,
+):
+    """
+    Writes off all or part of a customer's outstanding debt as uncollectible.
+    Atomically updates Customer, CustomerLedger, BadDebtWriteOff, and the General Ledger.
+    """
+    admin_roles = ['Admin', 'Super_Admin', 'Tenant_Admin']
+    if getattr(user, 'role', '') not in admin_roles and not user.is_superuser:
+        raise ValidationError("Only Tenant Admins can authorize bad debt write-offs.")
+
+    amount = Decimal(str(amount))
+    if amount <= Decimal('0.00'):
+        raise ValidationError("Write-off amount must be greater than zero.")
+
+    if not reason or not reason.strip():
+        raise ValidationError("A reason is required to write off bad debt.")
+
+    branch = None
+    if branch_id:
+        branch = Branch.objects.filter(id=branch_id, tenant=user.tenant).first()
+        if not branch:
+            raise ValidationError("Invalid branch selected.")
+
+    posting_date = write_off_date or timezone.now().date()
+
+    # Lock customer row to prevent concurrent payment/sale race conditions
+    customer = Customer.objects.select_for_update().filter(
+        id=customer_id,
+        tenant=user.tenant
+    ).first()
+    if not customer:
+        raise ValidationError("Customer not found.")
+
+    if customer.current_debt <= Decimal('0.00'):
+        raise ValidationError("This customer has no outstanding debt to write off.")
+
+    if amount > customer.current_debt:
+        raise ValidationError(
+            f"Write-off amount ({amount}) exceeds customer's outstanding debt ({customer.current_debt})."
+        )
+
+    # 1. Update Customer Balance (and optionally freeze credit)
+    customer.current_debt -= amount
+    update_fields = ['current_debt', 'updated_at']
+    if suspend_credit:
+        customer.credit_limit = Decimal('0.00')
+        update_fields.append('credit_limit')
+    customer.save(update_fields=update_fields)
+
+    reference_code = _generate_bad_debt_ref("BDW")
+
+    # 2. Record Customer Sub-Ledger Entry
+    CustomerLedger.objects.create(
+        tenant=user.tenant,
+        branch=branch,
+        customer=customer,
+        transaction_type=CustomerLedger.TransactionType.BAD_DEBT_WRITE_OFF,
+        amount=amount,
+        balance_after=customer.current_debt,
+        reference_id=reference_code,
+        processed_by=user,
+        notes=f"Bad debt write-off: {reason.strip()}",
+    )
+
+    # 3. Post General Ledger Entry (raises ValidationError & rolls back if period is closed)
+    accounting_result = record_bad_debt_write_off_accounting(
+        tenant=user.tenant,
+        branch=branch,
+        reference_id=reference_code,
+        customer_name=customer.name,
+        amount=amount,
+        reason=reason.strip(),
+        posting_date=posting_date,
+    )
+
+    # 4. Create Audit Record
+    write_off = BadDebtWriteOff.objects.create(
+        tenant=user.tenant,
+        reference_code=reference_code,
+        customer=customer,
+        branch=branch,
+        amount=amount,
+        write_off_date=posting_date,
+        reason=reason.strip(),
+        status=BadDebtWriteOff.Status.ACTIVE,
+        approved_by=user,
+        journal_entry=accounting_result.get('journal_entry'),
+    )
+
+    return write_off, accounting_result
+
+
+@transaction.atomic
+def recover_bad_debt_service(
+    *,
+    user,
+    write_off_id: int,
+    branch_id: str,
+    amount: Decimal,
+    method: str,
+    notes: str = "",
+    recovery_date=None,
+):
+    """
+    Records a full or partial recovery against a previously written-off bad debt.
+    Logs a Payment for drawer/EOD reconciliation and posts Dr Cash/Bank, Cr Bad Debt Recovery.
+    """
+    amount = Decimal(str(amount))
+    if amount <= Decimal('0.00'):
+        raise ValidationError("Recovery amount must be greater than zero.")
+
+    valid_methods = ['Cash', 'POS', 'Transfer']
+    if method not in valid_methods:
+        raise ValidationError(f"Invalid payment method. Must be one of: {', '.join(valid_methods)}.")
+
+    branch = Branch.objects.filter(id=branch_id, tenant=user.tenant).first()
+    if not branch:
+        raise ValidationError("Invalid branch selected.")
+
+    admin_roles = ['Admin', 'Super_Admin', 'Tenant_Admin']
+    if getattr(user, 'role', '') not in admin_roles and not user.is_superuser:
+        if str(user.branch_id) != str(branch.id):
+            raise ValidationError("You can only record bad debt recoveries for your own branch.")
+
+    # Lock the write-off record to prevent over-recovery under concurrent requests
+    write_off = BadDebtWriteOff.objects.select_for_update().select_related('customer').filter(
+        id=write_off_id,
+        tenant=user.tenant
+    ).first()
+    if not write_off:
+        raise ValidationError("Bad debt write-off record not found.")
+
+    if write_off.status == BadDebtWriteOff.Status.REVERSED:
+        raise ValidationError("Cannot record recovery on a reversed write-off.")
+
+    if write_off.status == BadDebtWriteOff.Status.FULLY_RECOVERED:
+        raise ValidationError("This bad debt has already been fully recovered.")
+
+    remaining = write_off.remaining_unrecovered
+    if amount > remaining:
+        raise ValidationError(
+            f"Recovery amount ({amount}) exceeds remaining unrecovered balance ({remaining})."
+        )
+
+    posting_date = recovery_date or timezone.now().date()
+    recovery_ref = _generate_bad_debt_ref("BDR")
+
+    # 1. Update Write-Off Recovery Progress
+    write_off.recovered_amount += amount
+    if write_off.recovered_amount >= write_off.amount:
+        write_off.status = BadDebtWriteOff.Status.FULLY_RECOVERED
+    else:
+        write_off.status = BadDebtWriteOff.Status.PARTIALLY_RECOVERED
+    write_off.save(update_fields=['recovered_amount', 'status', 'updated_at'])
+
+    # 2. Record Payment (ensures Cash Drawer / Shift / EOD reports capture the inflow)
+    payment = Payment.objects.create(
+        tenant=user.tenant,
+        branch=branch,
+        customer=write_off.customer,
+        processed_by=user,
+        transaction_type=Payment.Transactiontype.BAD_DEBT_RECOVERY,
+        method=method,
+        amount=amount,
+        reference_code=recovery_ref,
+        status='Completed',
+    )
+
+    # 3. Record Informational Entry on Customer Ledger (current_debt remains unchanged)
+    CustomerLedger.objects.create(
+        tenant=user.tenant,
+        branch=branch,
+        customer=write_off.customer,
+        transaction_type=CustomerLedger.TransactionType.BAD_DEBT_RECOVERY,
+        amount=amount,
+        balance_after=write_off.customer.current_debt,
+        reference_id=recovery_ref,
+        processed_by=user,
+        notes=notes.strip() or f"Recovery against write-off {write_off.reference_code} via {method}",
+    )
+
+    # 4. Post General Ledger Entry
+    accounting_result = record_bad_debt_recovery_accounting(
+        tenant=user.tenant,
+        branch=branch,
+        reference_id=recovery_ref,
+        customer_name=write_off.customer.name,
+        amount=amount,
+        payment_method=method,
+        posting_date=posting_date,
+    )
+
+    return write_off, payment, accounting_result
+
+
+@transaction.atomic
+def reverse_bad_debt_write_off_service(*, user, write_off_id: int, reason: str):
+    """
+    Reverses an erroneous bad debt write-off (only allowed if no recovery has been collected).
+    Restores the customer's debt balance and reverses the linked GL Journal Entry.
+    """
+    admin_roles = ['Admin', 'Super_Admin', 'Tenant_Admin']
+    if getattr(user, 'role', '') not in admin_roles and not user.is_superuser:
+        raise ValidationError("Only Tenant Admins can reverse bad debt write-offs.")
+
+    if not reason or not reason.strip():
+        raise ValidationError("A reason is required to reverse a bad debt write-off.")
+
+    write_off = BadDebtWriteOff.objects.select_for_update().filter(
+        id=write_off_id,
+        tenant=user.tenant
+    ).first()
+    if not write_off:
+        raise ValidationError("Bad debt write-off record not found.")
+
+    if write_off.status == BadDebtWriteOff.Status.REVERSED:
+        raise ValidationError("This write-off has already been reversed.")
+
+    if write_off.recovered_amount > Decimal('0.00'):
+        raise ValidationError(
+            "Cannot reverse a write-off that already has recorded recoveries."
+        )
+
+    customer = Customer.objects.select_for_update().get(
+        id=write_off.customer_id,
+        tenant=user.tenant
+    )
+
+    # 1. Restore Customer Debt
+    customer.current_debt += write_off.amount
+    customer.save(update_fields=['current_debt', 'updated_at'])
+
+    # 2. Mark Write-Off as Reversed
+    write_off.status = BadDebtWriteOff.Status.REVERSED
+    write_off.reversed_by = user
+    write_off.reversed_at = timezone.now()
+    write_off.reversal_reason = reason.strip()
+    write_off.save(update_fields=['status', 'reversed_by', 'reversed_at', 'reversal_reason', 'updated_at'])
+
+    # 3. Record Customer Ledger Reversal
+    CustomerLedger.objects.create(
+        tenant=user.tenant,
+        branch=write_off.branch,
+        customer=customer,
+        transaction_type=CustomerLedger.TransactionType.BAD_DEBT_REVERSAL,
+        amount=write_off.amount,
+        balance_after=customer.current_debt,
+        reference_id=f"REV-{write_off.reference_code}",
+        processed_by=user,
+        notes=f"Reversal of write-off {write_off.reference_code}: {reason.strip()}",
+    )
+
+    # 4. Reverse Linked GL Entry (if one was posted)
+    reversal_entry = None
+    if write_off.journal_entry_id:
+        reversal_entry = reverse_journal_entry_service(
+            user=user,
+            journal_entry_id=write_off.journal_entry_id,
+        )
+
+    return write_off, reversal_entry

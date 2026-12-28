@@ -1,8 +1,10 @@
-from .models import SalesOrder, CustomerLedger, ShiftReport, SalesOrder, Payment
+
 from django.shortcuts import get_object_or_404
-from django.db.models import Sum, Count, Q, OuterRef, Subquery
+from django.db.models import Sum, Count, Q, OuterRef, Subquery, DecimalField
 from django.db.models.functions import Coalesce
 from decimal import Decimal
+from .models import SalesOrder, CustomerLedger, ShiftReport, SalesOrder, Payment, BadDebtWriteOff
+
 
 
 def get_sales_list(*, user, branch_id=None, search_term=None, ordering=None, start_date=None, end_date=None):
@@ -299,3 +301,46 @@ def get_sales_payments_list(*, user, branch_id=None, search_term=None, ordering=
         query = query.order_by('-created_at')
 
     return query
+
+
+def get_bad_debt_write_offs(
+    *,
+    user,
+    customer_id=None,
+    branch_id=None,
+    status=None,
+    start_date=None,
+    end_date=None,
+):
+    qs = BadDebtWriteOff.objects.filter(
+        tenant=user.tenant
+    ).select_related('customer', 'branch', 'approved_by', 'reversed_by')
+
+    admin_roles = ['Admin', 'Tenant_Admin', 'Super_Admin']
+    if getattr(user, 'role', '') not in admin_roles and not user.is_superuser:
+        qs = qs.filter(branch_id=user.branch_id)
+    elif branch_id:
+        qs = qs.filter(branch_id=branch_id)
+
+    if customer_id:
+        qs = qs.filter(customer_id=customer_id)
+    if status:
+        qs = qs.filter(status=status)
+    if start_date:
+        qs = qs.filter(write_off_date__gte=start_date)
+    if end_date:
+        qs = qs.filter(write_off_date__lte=end_date)
+
+    # Aggregate summary metrics excluding reversed entries
+    active_qs = qs.exclude(status=BadDebtWriteOff.Status.REVERSED)
+    agg = active_qs.aggregate(
+        total_written_off=Coalesce(Sum('amount'), Decimal('0.00'), output_field=DecimalField()),
+        total_recovered=Coalesce(Sum('recovered_amount'), Decimal('0.00'), output_field=DecimalField()),
+    )
+    metrics = {
+        "total_written_off": agg['total_written_off'],
+        "total_recovered": agg['total_recovered'],
+        "net_bad_debt_loss": agg['total_written_off'] - agg['total_recovered'],
+    }
+
+    return qs.order_by('-write_off_date', '-created_at'), metrics

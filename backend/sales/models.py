@@ -1,4 +1,5 @@
 import uuid
+from  decimal import Decimal
 from django.db import models
 from django.conf import settings
 from django.utils.translation import gettext_lazy as _
@@ -50,9 +51,12 @@ class CustomerLedger(TenantAwareModel):
         RETURN = 'Return', _('Return')
         VOID_SALE = 'Void Sale', _('Void Sale')
         REVERSAL = 'Reversal',_('Reversal')
+        BAD_DEBT_WRITE_OFF = 'Bad Debt Write-Off', _('Bad Debt Write-Off')
+        BAD_DEBT_RECOVERY = 'Bad Debt Recovery', _('Bad Debt Recovery')
+        BAD_DEBT_REVERSAL = 'Bad Debt Reversal', _('Bad Debt Reversal')
 
     customer = models.ForeignKey(Customer, on_delete=models.CASCADE, related_name='ledger_entries')
-    transaction_type = models.CharField(max_length=20, choices=TransactionType.choices)
+    transaction_type = models.CharField(max_length=30, choices=TransactionType.choices)
     amount = models.DecimalField(max_digits=12, decimal_places=2)
     balance_after = models.DecimalField(max_digits=12, decimal_places=2)
     reference_id = models.CharField(max_length=255, null=True, blank=True)
@@ -119,6 +123,7 @@ class Payment(TenantAwareModel):
         SALES='Sales', _('Sales')
         DEBT_PAYMENT='Debt Payment', _('Debt Payment')
         REFUND = 'Refund', _('Refund')
+        BAD_DEBT_RECOVERY = 'Bad Debt Recovery', _('Bad Debt Recovery')
 
     class Status(models.TextChoices):
         COMPLETED = 'Completed', _('Completed')
@@ -128,7 +133,7 @@ class Payment(TenantAwareModel):
 
     order = models.ForeignKey(SalesOrder, on_delete=models.CASCADE, related_name='payments', null=True, blank=True)
     customer = models.ForeignKey(Customer, on_delete=models.SET_NULL, related_name='payments', null=True, blank=True)
-    transaction_type= models.CharField(max_length=20, choices=Transactiontype.choices, default=Transactiontype.SALES)
+    transaction_type= models.CharField(max_length=30, choices=Transactiontype.choices, default=Transactiontype.SALES)
     branch = models.ForeignKey('common.Branch', on_delete=models.PROTECT, null=True)
     processed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True)
     method = models.CharField(max_length=20, choices=PaymentMethodChoices.choices)
@@ -207,3 +212,73 @@ class VoidRequest(TenantAwareModel):
 
     def __str__(self):
         return f"Void Request for {self.order.receipt_number} ({self.status})"
+
+
+class BadDebtWriteOff(TenantAwareModel):
+    class Status(models.TextChoices):
+        ACTIVE = 'Active', _('Active')
+        PARTIALLY_RECOVERED = 'Partially Recovered', _('Partially Recovered')
+        FULLY_RECOVERED = 'Fully Recovered', _('Fully Recovered')
+        REVERSED = 'Reversed', _('Reversed')
+
+    reference_code = models.CharField(max_length=50, db_index=True)
+    customer = models.ForeignKey(
+        'sales.Customer',
+        on_delete=models.PROTECT,
+        related_name='bad_debt_write_offs'
+    )
+    branch = models.ForeignKey(
+        'common.Branch',
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='bad_debt_write_offs'
+    )
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    recovered_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
+    write_off_date = models.DateField(default=timezone.now)
+    reason = models.TextField()
+    status = models.CharField(max_length=25, choices=Status.choices, default=Status.ACTIVE, db_index=True)
+
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name='approved_bad_debt_write_offs'
+    )
+    reversed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='reversed_bad_debt_write_offs'
+    )
+    reversed_at = models.DateTimeField(null=True, blank=True)
+    reversal_reason = models.TextField(blank=True, null=True)
+
+    # Link to the GL JournalEntry for clean 1-to-1 reversal and auditing
+    journal_entry = models.ForeignKey(
+        'accounting.JournalEntry',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='bad_debt_write_offs'
+    )
+
+    class Meta:
+        db_table = 'sales_bad_debt_write_offs'
+        ordering = ['-created_at']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['tenant', 'reference_code'],
+                name='unique_bad_debt_ref_per_tenant'
+            )
+        ]
+
+    @property
+    def remaining_unrecovered(self) -> Decimal:
+        if self.status == self.Status.REVERSED:
+            return Decimal('0.00')
+        return max(self.amount - self.recovered_amount, Decimal('0.00'))
+
+    def __str__(self):
+        return f"{self.reference_code} - {self.customer.name} ({self.amount})"

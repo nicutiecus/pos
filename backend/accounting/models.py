@@ -165,6 +165,24 @@ class AccountingSettings(TenantAwareModel):
     default_wht_payable_account = models.ForeignKey(Account, on_delete=models.SET_NULL, null=True, related_name='+')
     default_tax_expense_account = models.ForeignKey(Account, on_delete=models.SET_NULL, null=True, related_name='+')
     default_tax_payable_account = models.ForeignKey(Account, on_delete=models.SET_NULL, null=True, related_name='+')
+    
+    # Bad Debt Accounts
+    default_bad_debt_expense_account = models.ForeignKey(
+        Account,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='+',
+        help_text="Expense account debited when customer debt is written off (e.g., Operating Expense)."
+    )
+    default_bad_debt_recovery_account = models.ForeignKey(
+        Account,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='+',
+        help_text="Other Income account credited when previously written-off debt is recovered."
+    )
     class Meta:
         db_table = 'accounting_settings'
 

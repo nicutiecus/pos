@@ -13,15 +13,21 @@ from django.utils import timezone
 from .pagination import StandardResultsSetPagination
 from .selectors import (get_sales_list, get_sale_detail, get_customer_ledger, 
                         get_current_shift_data, get_shift_reports, get_shift_report_detail,
-                        get_open_shift_reports, get_sales_payments_list)
+                        get_open_shift_reports, get_sales_payments_list, get_bad_debt_write_offs)
 from .serializers import (SalesOrderListSerializer, SalesOrderDetailSerializer, 
                           CreateSaleSerializer, PayDebtSerializer, CustomerLedgerSerializer,
-                          CloseShiftSerializer, ShiftReportSerializer, SalesPaymentListSerializer)
+                          CloseShiftSerializer, ShiftReportSerializer, SalesPaymentListSerializer,
+                          BadDebtRecoverySerializer, BadDebtReversalSerializer, BadDebtWriteOffCreateSerializer,
+                          BadDebtWriteOffListSerializer)
 
 from .services import (create_sale_service, pay_customer_debt_service, close_shift_service, 
-                       create_void_request, resolve_void_request, reverse_debt_payment_service)
+                       create_void_request, resolve_void_request, reverse_debt_payment_service,
+                       write_off_bad_debt_service, recover_bad_debt_service, reverse_bad_debt_write_off_service)
 from .models import SalesOrder, ShiftReport, Payment, CustomerLedger
 from common.models import Branch
+
+from users.permissions import IsTenantAdmin
+
 
 
 
@@ -572,3 +578,106 @@ class ReverseDebtPaymentApi(views.APIView):
             return Response({
                 "error": "An unexpected error occurred while processing the reversal."
             }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+
+class BadDebtWriteOffListCreateApi(views.APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        write_offs, metrics = get_bad_debt_write_offs(
+            user=request.user,
+            customer_id=request.query_params.get('customer_id'),
+            branch_id=request.query_params.get('branch_id'),
+            status=request.query_params.get('status'),
+            start_date=request.query_params.get('start_date'),
+            end_date=request.query_params.get('end_date'),
+        )
+        paginator = StandardResultsSetPagination()
+        paginated = paginator.paginate_queryset(write_offs, request)
+        serializer = BadDebtWriteOffListSerializer(paginated, many=True)
+
+        response = paginator.get_paginated_response(serializer.data)
+        response.data['metrics'] = metrics
+        return response
+
+    def post(self, request):
+        # Strictly enforce Admin role for authorizing write-offs
+        if not IsTenantAdmin().has_permission(request, self):
+            return Response(
+                {"error": "Only Tenant Admins can write off bad debt."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        serializer = BadDebtWriteOffCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        try:
+            write_off, accounting_result = write_off_bad_debt_service(
+                user=request.user,
+                **serializer.validated_data,
+            )
+            payload = {
+                "message": "Bad debt written off successfully.",
+                "write_off": BadDebtWriteOffListSerializer(write_off).data,
+            }
+            if accounting_result and not accounting_result.get("success"):
+                payload["warning"] = accounting_result.get("warning")
+
+            return Response(payload, status=status.HTTP_201_CREATED)
+
+        except ValidationError as e:
+            error_msg = e.message if hasattr(e, 'message') else str(e)
+            return Response({"error": error_msg}, status=status.HTTP_400_BAD_REQUEST)
+
+
+class BadDebtRecoveryApi(views.APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, write_off_id):
+        serializer = BadDebtRecoverySerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        try:
+            write_off, payment, accounting_result = recover_bad_debt_service(
+                user=request.user,
+                write_off_id=write_off_id,
+                **serializer.validated_data,
+            )
+            payload = {
+                "message": "Bad debt recovery recorded successfully.",
+                "receipt_no": payment.reference_code,
+                "write_off": BadDebtWriteOffListSerializer(write_off).data,
+            }
+            if accounting_result and not accounting_result.get("success"):
+                payload["warning"] = accounting_result.get("warning")
+
+            return Response(payload, status=status.HTTP_200_OK)
+
+        except ValidationError as e:
+            error_msg = e.message if hasattr(e, 'message') else str(e)
+            return Response({"error": error_msg}, status=status.HTTP_400_BAD_REQUEST)
+
+
+class BadDebtReverseApi(views.APIView):
+    permission_classes = [IsAuthenticated, IsTenantAdmin]
+
+    def post(self, request, write_off_id):
+        serializer = BadDebtReversalSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        try:
+            write_off, reversal_entry = reverse_bad_debt_write_off_service(
+                user=request.user,
+                write_off_id=write_off_id,
+                reason=serializer.validated_data['reason'],
+            )
+            return Response({
+                "message": "Bad debt write-off reversed successfully.",
+                "write_off": BadDebtWriteOffListSerializer(write_off).data,
+                "reversal_journal_entry_id": reversal_entry.id if reversal_entry else None,
+            }, status=status.HTTP_200_OK)
+
+        except ValidationError as e:
+            error_msg = e.message if hasattr(e, 'message') else str(e)
+            return Response({"error": error_msg}, status=status.HTTP_400_BAD_REQUEST)

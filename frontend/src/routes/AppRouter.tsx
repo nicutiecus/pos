@@ -62,6 +62,7 @@ import CashBankAccounts from '../features/Accounting/CashBankAccounts';
 import AccountingSettings from '../features/Accounting/AccountingSettings';
 import FinancialReports from '../features/Accounting/Financialreports';
 import FinancialYearsManagement from '../features/Accounting/FinancialYearsManagement';
+import BadDebtManagement from '../features/Accounting/BadDebtmanagement';
 //Settings
 import AdminSettings from '../features/admin-dash/AdminSettings';
 //Sales Payments
@@ -131,6 +132,7 @@ const AppRouter: React.FC = () => {
              <Route path = "accounting/settings" element={<AccountingSettings/>}/>
              <Route path = "accounting/reports" element={<FinancialReports/>}/>
              <Route path ="accounting/periods"   element={<FinancialYearsManagement/>}/>
+             <Route path ="accounting/bad-debts" element={<BadDebtManagement/>}/>
 
 
 
@@ -188,6 +190,8 @@ const AppRouter: React.FC = () => {
      <Route path="inventory/remove" element={<StockRemoval/>}/>
      <Route path="sales-orders" element={<ManagerSalesOrders/>}/>
      <Route path ="sales-payments" element={<SalesPayments/>} />
+     <Route path ="accouting/bad-debts" element={<BadDebtManagement/>}/>
+
 
     
     <Route path ="reports" element={<ReportsDashboard/>}/>
