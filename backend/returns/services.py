@@ -6,6 +6,7 @@ from sales.models import SaleItem, Payment, CustomerLedger, Customer
 from inventory.models import InventoryBatch
 from decimal import Decimal
 from accounting.services import record_return_accounting
+from sales.selectors import get_customer_ledger_debt
 
 @transaction.atomic
 def process_customer_return(*, tenant, branch_id, original_order,
@@ -108,13 +109,17 @@ def process_customer_return(*, tenant, branch_id, original_order,
             
             # CRITICAL CALCULATION: 
             # We can only forgive up to the refund amount, up to the debt incurred on THIS order,
-            # AND we cannot forgive more than their current overall debt balance.
-            debt_to_forgive = min(refund_remaining, original_order_debt, customer.current_debt)
+            # AND we cannot forgive more than their current overall ledger debt balance.
+            current_ledger_debt = get_customer_ledger_debt(
+                tenant=tenant,
+                customer_id=customer.id,
+            )
+            debt_to_forgive = min(refund_remaining, original_order_debt, current_ledger_debt)
             
             if debt_to_forgive > 0:
                 # Deduct the debt
-                customer.current_debt -= debt_to_forgive
-                customer.save()
+                customer.current_debt = current_ledger_debt - debt_to_forgive
+                customer.save(update_fields=['current_debt', 'updated_at'])
                 
                 # Create the Ledger Entry to maintain the audit trail
                 CustomerLedger.objects.create(

@@ -1,4 +1,5 @@
 import React, { useState, type ChangeEvent } from 'react';
+import { toast } from 'sonner';
 import api from '../../api/axiosInstance';
 import { isAxiosError } from 'axios';
 import { useNavigate } from 'react-router-dom';
@@ -144,7 +145,7 @@ const POSOnboardingWizard: React.FC = () => {
       // You would loop through formData.cashiers here similarly...
       
       setStatusMessage('Setup Complete!');
-      alert("Account and Branches created successfully!");
+      toast.success("Account and branches created successfully.");
       navigate('/admin'); // Redirect to dashboard
 
     } catch (error: unknown) {

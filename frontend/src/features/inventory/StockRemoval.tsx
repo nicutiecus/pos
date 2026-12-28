@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { toast } from 'sonner';
 import { useNavigate } from 'react-router-dom';
 import api from '../../api/axiosInstance';
 
@@ -108,7 +109,7 @@ const StockRemoval: React.FC = () => {
 
     try {
       await api.post('/inventory/remove/', payload);
-      alert('Stock successfully removed.');
+      toast.success('Stock removed successfully.');
       navigate('/admin/inventory'); 
     } catch (err: any) {
       console.error("Removal failed:", err);

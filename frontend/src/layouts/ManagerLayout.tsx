@@ -9,8 +9,11 @@ const ManagerLayout: React.FC = () => {
   const userPermissions = JSON.parse(localStorage.getItem('userPermissions') || '[]');
   const canViewExpenses = userRole === 'Tenant_Admin' || userRole === 'Super_Admin' || userPermissions.includes('view_expenses');
 
-  const [isInventoryOpen, setIsInventoryOpen] = useState(false);
-  const [isSalesOpen, setIsSalesOpen] = useState(false);
+  const isInventoryRoute = location.pathname.startsWith('/manager/inventory') || location.pathname === '/manager/transfer' || location.pathname === '/manager/products' || location.pathname === '/manager/categories';
+  const isSalesRoute = location.pathname.startsWith('/manager/sales-') || location.pathname.startsWith('/manager/accounting/write-offs');
+
+  const [isInventoryOpen, setIsInventoryOpen] = useState(isInventoryRoute);
+  const [isSalesOpen, setIsSalesOpen] = useState(isSalesRoute);
   
   const handleLogout = () => {
     localStorage.clear();
@@ -37,13 +40,13 @@ const ManagerLayout: React.FC = () => {
           <p className="text-xs text-slate-400 mt-1">Branch ID: {branchName || 'Unknown'}</p>
         </div>
         
-        <nav className="flex-1 p-4 space-y-2 overflow-y-auto">
+        <nav className="flex-1 p-4 space-y-2 overflow-y-auto custom-scrollbar">
           <Link to="/manager" 
             className={`flex items-center space-x-3 p-3 rounded-lg transition-colors ${isActive('/manager') ? 'bg-blue-600 text-white' : 'hover:bg-slate-700 text-slate-300'}`}>
             <span>📊</span>
             <span className="font-medium">Overview</span>
           </Link>
-          <Link to="/POS" className="p-2 hover:bg-gray-800 rounded transition-colors block pl-3">POS</Link>
+          <Link to="/pos" className="p-2 hover:bg-gray-800 rounded transition-colors block pl-3">POS</Link>
 
            {/* --- INVENTORY MANAGEMENT DROPDOWN --- */}
             <div className="flex flex-col">
@@ -65,10 +68,24 @@ const ManagerLayout: React.FC = () => {
               {/* Expanded Links */}
               {isInventoryOpen && (
                 <div className="flex flex-col mt-1 ml-4 pl-2 border-l-2 border-gray-700 space-y-1 animate-fade-in">
+                  <Link to="/manager/products" className="p-2 text-sm text-gray-400 hover:text-white hover:bg-gray-800 rounded transition-colors">
+                    Product Catalog
+                  </Link>
+                  <Link to="/manager/categories" className="p-2 text-sm text-gray-400 hover:text-white hover:bg-gray-800 rounded transition-colors">
+                    Product Categories
+                  </Link>
+                  <Link to="/manager/inventory-batches" className="p-2 text-sm text-gray-400 hover:text-white hover:bg-gray-800 rounded transition-colors">
+                    Inventory Batches
+                  </Link>
                   <Link to="/manager/inventory" className="p-2 text-sm text-gray-400 hover:text-white hover:bg-gray-800 rounded transition-colors">
                     Branch Stock
                   </Link>
-                
+                  <Link to="/manager/inventory/receive" className="p-2 text-sm text-gray-400 hover:text-white hover:bg-gray-800 rounded transition-colors">
+                    Receive Stock
+                  </Link>
+                  <Link to="/manager/inventory/remove" className="p-2 text-sm text-gray-400 hover:text-white hover:bg-gray-800 rounded transition-colors">
+                    Remove Stock
+                  </Link>
                   <Link to="/manager/transfer" className="p-2 text-sm text-gray-400 hover:text-white hover:bg-gray-800 rounded transition-colors">
                     Stock Transfers
                   </Link>
@@ -104,6 +121,9 @@ const ManagerLayout: React.FC = () => {
                           </Link>
                           <Link to="/manager/sales-payments" className="p-2 text-sm text-gray-400 hover:text-white hover:bg-gray-800 rounded transition-colors">
                             Sales Payments
+                          </Link>
+                          <Link to="/manager/accounting/write-offs" className="p-2 text-sm text-gray-400 hover:text-white hover:bg-gray-800 rounded transition-colors">
+                            Bad Debt Write-Offs
                           </Link>
                           {/* <Link to="/manager/eodreport" className="p-2 text-sm text-gray-400 hover:text-white hover:bg-gray-800 rounded transition-colors">
                             Void Sales

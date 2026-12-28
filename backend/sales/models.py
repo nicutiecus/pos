@@ -16,6 +16,12 @@ def generate_receipt_id():
 def generate_customer_id():
     return generate('23456789ABCDEFGHJKLMNPQRSTUVWXYZ', 6)
 
+def generate_bad_debt_writeoff_reference():
+    return f"BDW-{generate('23456789ABCDEFGHJKLMNPQRSTUVWXYZ', 8)}"
+
+def generate_bad_debt_recovery_reference():
+    return f"BDR-{generate('23456789ABCDEFGHJKLMNPQRSTUVWXYZ', 8)}"
+
 def generate_shift_code():
     pass
     
@@ -50,6 +56,9 @@ class CustomerLedger(TenantAwareModel):
         RETURN = 'Return', _('Return')
         VOID_SALE = 'Void Sale', _('Void Sale')
         REVERSAL = 'Reversal',_('Reversal')
+        WRITE_OFF = 'Write-Off', _('Write-Off')
+        WRITE_OFF_REVERSAL = 'Write-Off Reversal', _('Write-Off Reversal')
+        BAD_DEBT_RECOVERY = 'Bad Debt Recovery', _('Bad Debt Recovery')
 
     customer = models.ForeignKey(Customer, on_delete=models.CASCADE, related_name='ledger_entries')
     transaction_type = models.CharField(max_length=20, choices=TransactionType.choices)
@@ -119,6 +128,7 @@ class Payment(TenantAwareModel):
         SALES='Sales', _('Sales')
         DEBT_PAYMENT='Debt Payment', _('Debt Payment')
         REFUND = 'Refund', _('Refund')
+        BAD_DEBT_RECOVERY = 'Bad Debt Recovery', _('Bad Debt Recovery')
 
     class Status(models.TextChoices):
         COMPLETED = 'Completed', _('Completed')
@@ -207,3 +217,183 @@ class VoidRequest(TenantAwareModel):
 
     def __str__(self):
         return f"Void Request for {self.order.receipt_number} ({self.status})"
+
+
+class BadDebtWriteOff(TenantAwareModel):
+    """Tracks a full or partial direct write-off of a customer's debt."""
+
+    class Status(models.TextChoices):
+        ACTIVE = 'Active', 'Active'
+        PARTIALLY_REVERSED = 'Partially Reversed', 'Partially Reversed'
+        REVERSED = 'Reversed', 'Reversed'
+        PARTIALLY_RECOVERED = 'Partially Recovered', 'Partially Recovered'
+        RECOVERED = 'Recovered', 'Recovered'
+        MIXED = 'Mixed', 'Mixed'
+
+    reference_number = models.CharField(
+        max_length=50,
+        unique=True,
+        default=generate_bad_debt_writeoff_reference,
+        editable=False,
+    )
+    customer = models.ForeignKey(Customer, on_delete=models.PROTECT, related_name='bad_debt_writeoffs')
+    branch = models.ForeignKey(
+        'common.Branch',
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='bad_debt_writeoffs',
+    )
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    debt_before = models.DecimalField(max_digits=12, decimal_places=2)
+    debt_after = models.DecimalField(max_digits=12, decimal_places=2)
+    reason = models.TextField()
+    status = models.CharField(max_length=30, choices=Status.choices, default=Status.ACTIVE, db_index=True)
+    reversed_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    recovered_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name='bad_debt_writeoffs_created',
+    )
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='bad_debt_writeoffs_approved',
+    )
+    journal_entry = models.ForeignKey(
+        'accounting.JournalEntry',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='bad_debt_writeoffs',
+    )
+
+    class Meta:
+        db_table = 'bad_debt_writeoffs'
+        ordering = ['-created_at']
+        constraints = [
+            models.CheckConstraint(check=models.Q(amount__gt=0), name='bad_debt_writeoff_amount_positive'),
+            models.CheckConstraint(
+                check=models.Q(reversed_amount__gte=0),
+                name='bad_debt_writeoff_reversed_non_negative',
+            ),
+            models.CheckConstraint(
+                check=models.Q(recovered_amount__gte=0),
+                name='bad_debt_writeoff_recovered_non_negative',
+            ),
+            models.CheckConstraint(
+                check=models.Q(reversed_amount__lte=models.F('amount') - models.F('recovered_amount')),
+                name='bad_debt_writeoff_reversed_recovered_within_amount',
+            ),
+        ]
+
+    @property
+    def remaining_amount(self):
+        return self.amount - self.reversed_amount - self.recovered_amount
+
+    def __str__(self):
+        return f"{self.reference_number} - {self.customer.name} ({self.status})"
+
+
+class BadDebtWriteOffReversal(TenantAwareModel):
+    """Tracks a full or partial reversal of a bad-debt write-off."""
+
+    write_off = models.ForeignKey(
+        BadDebtWriteOff,
+        on_delete=models.PROTECT,
+        related_name='reversals',
+    )
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    reason = models.TextField()
+    branch = models.ForeignKey(
+        'common.Branch',
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='bad_debt_writeoff_reversals',
+    )
+    journal_entry = models.ForeignKey(
+        'accounting.JournalEntry',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='bad_debt_writeoff_reversals',
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name='bad_debt_reversals_created',
+    )
+
+    class Meta:
+        db_table = 'bad_debt_writeoff_reversals'
+        ordering = ['-created_at']
+        constraints = [
+            models.CheckConstraint(check=models.Q(amount__gt=0), name='bad_debt_reversal_amount_positive'),
+        ]
+
+    def __str__(self):
+        return f"Reversal of {self.write_off.reference_number} - {self.amount}"
+
+
+class BadDebtRecovery(TenantAwareModel):
+    """Tracks a full or partial cash recovery on previously written-off debt."""
+
+    write_off = models.ForeignKey(
+        BadDebtWriteOff,
+        on_delete=models.PROTECT,
+        related_name='recoveries',
+    )
+    customer = models.ForeignKey(
+        Customer,
+        on_delete=models.PROTECT,
+        related_name='bad_debt_recoveries',
+    )
+    branch = models.ForeignKey(
+        'common.Branch',
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='bad_debt_recoveries',
+    )
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    method = models.CharField(max_length=20, choices=PaymentMethodChoices.choices)
+    reference_number = models.CharField(
+        max_length=50,
+        unique=True,
+        default=generate_bad_debt_recovery_reference,
+        editable=False,
+    )
+    notes = models.TextField(null=True, blank=True)
+    payment = models.ForeignKey(
+        Payment,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='bad_debt_recovery',
+    )
+    journal_entry = models.ForeignKey(
+        'accounting.JournalEntry',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='bad_debt_recoveries',
+    )
+    received_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name='bad_debt_recoveries_received',
+    )
+
+    class Meta:
+        db_table = 'bad_debt_recoveries'
+        ordering = ['-created_at']
+        constraints = [
+            models.CheckConstraint(check=models.Q(amount__gt=0), name='bad_debt_recovery_amount_positive'),
+        ]
+
+    def __str__(self):
+        return f"Recovery for {self.write_off.reference_number} - {self.amount}"

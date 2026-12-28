@@ -1,9 +1,12 @@
 from django.urls import path
 from .apis import (DashboardStatsApi, SalesChartApi, TopProductsApi, DashboardApi, 
-                   RevenueTrendApi, ProfitReportAPIView, BranchEODReportApi, PeriodicReportApi)
+                   RevenueTrendApi, ProfitReportAPIView, BranchEODReportApi, PeriodicReportApi,
+                   DashboardSummaryApi, BranchPerformanceApi)
 
 urlpatterns = [
     path('dashboard-stats/', DashboardStatsApi.as_view(), name='dashboard-stats'),
+    path('dashboard/summary/', DashboardSummaryApi.as_view(), name='dashboard-summary'),
+    path('branches/performance/', BranchPerformanceApi.as_view(), name='branch-performance'),
     path('sales-chart/', SalesChartApi.as_view(), name='sales-chart'),
     path('top-products/', TopProductsApi.as_view(), name='top-products'),
     #Dashboard metrics

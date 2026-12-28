@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { toast } from 'sonner';
 import api from '../../api/axiosInstance'; // Adjust path if necessary
 
 // --- Interfaces ---
@@ -67,7 +68,7 @@ const InventoryLogs: React.FC = () => {
       
       setEditingLog(null);
     } catch (err: any) {
-      alert(`Failed to update log: ${err.response?.data?.message || err.message}`);
+      toast.error(`We could not update this log: ${err.response?.data?.message || err.message}`);
     } finally {
       setIsSaving(false);
     }

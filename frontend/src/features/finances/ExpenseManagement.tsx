@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { toast } from 'sonner';
 import api from '../../api/axiosInstance';
 
 // --- Interfaces ---
@@ -97,12 +98,12 @@ const ExpenseManagement: React.FC = () => {
   const handleLogExpense = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!formData.amount || !formData.description || !formData.category) {
-      alert("Please fill in all required fields.");
+      toast.error("Please fill in all required fields.");
       return;
     }
 
     if (formData.scope === 'Branch' && !formData.target_branch_id) {
-        alert("Please select a branch for this expense.");
+        toast.error("Please select a branch for this expense.");
         return;
     }
 
@@ -121,7 +122,7 @@ const ExpenseManagement: React.FC = () => {
       };
 
       await api.post('/finance/expenses/', payload);
-      alert("Expense logged successfully!");
+      toast.success("Expense logged successfully.");
       
       // Reset text fields, preserve dropdown choices
       setFormData(prev => ({ ...prev, amount: '', description: '' }));
@@ -129,7 +130,7 @@ const ExpenseManagement: React.FC = () => {
       await loadData();
       
     } catch (err: any) {
-      alert(`Failed to log expense: ${err.response?.data?.message || err.message}`);
+      toast.error(`We could not log this expense: ${err.response?.data?.message || err.message}`);
     } finally {
       setIsSubmitting(false);
     }

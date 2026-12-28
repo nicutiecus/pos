@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { toast } from 'sonner';
 import api from '../../api/axiosInstance';
 import ImpersonationModal, { type Branch} from './ImpersonationModal';
 
@@ -48,7 +49,7 @@ const SuperAdminDashboard: React.FC = () => {
         setTenants(tenantsRes.data.results || tenantsRes.data);
       } catch (err) {
         console.error("Failed to load platform data", err);
-        alert("Unauthorized or failed to load Super Admin data.");
+        toast.error("We could not load the Super Admin dashboard. Please try again.");
       } finally {
         setIsLoading(false);
       }
@@ -82,7 +83,7 @@ const SuperAdminDashboard: React.FC = () => {
       await api.patch(`/super-admin/tenants/${tenantId}/`, { status: newStatus });
       setTenants(tenants.map(t => t.id === tenantId ? { ...t, status: newStatus } : t));
     } catch (err) {
-      alert("Failed to update tenant status.");
+      toast.error("We could not update the tenant status. Please try again.");
     }
   };
 

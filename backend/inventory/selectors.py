@@ -5,7 +5,7 @@ from .models import (InventoryBatch, Product, Category, StockTransferLog, Produc
 from django.core.exceptions import PermissionDenied
 from django.core.cache import cache
 from .serializers import ProductCatalogSerializer # We use the serializer here now
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from django.utils import timezone
 
 
@@ -33,6 +33,66 @@ def get_stock_levels(*, user, branch_id: str):
     ).annotate(
         total_quantity=Sum('batches__quantity_on_hand')
     ).values('id', 'name', 'sku', 'unit_type', 'total_quantity')
+
+
+DEFAULT_LOW_STOCK_THRESHOLD = Decimal('10')
+
+
+def get_low_stock_items(*, user, branch_id=None):
+    """
+    Returns active product/branch stock rows at or below their reorder threshold.
+    Products may override the default threshold through attributes.low_stock_threshold.
+    """
+    admin_roles = ['Admin', 'Tenant_Admin', 'Super_Admin']
+
+    if getattr(user, 'role', '') not in admin_roles and not user.is_superuser:
+        branch_id = user.branch_id
+        if not branch_id:
+            return []
+
+    batches = InventoryBatch.objects.filter(
+        tenant=user.tenant,
+        status=InventoryBatch.Status.ACTIVE,
+    )
+    if branch_id:
+        batches = batches.filter(branch_id=branch_id)
+
+    grouped = batches.values(
+        'product_id',
+        'product__name',
+        'product__sku',
+        'product__attributes',
+        'branch_id',
+        'branch__name',
+    ).annotate(
+        total_quantity=Sum('quantity_on_hand'),
+    )
+
+    items = []
+    for row in grouped:
+        threshold = DEFAULT_LOW_STOCK_THRESHOLD
+        attributes = row.get('product__attributes') or {}
+        if isinstance(attributes, dict) and attributes.get('low_stock_threshold') is not None:
+            try:
+                threshold = Decimal(str(attributes['low_stock_threshold']))
+            except (InvalidOperation, TypeError, ValueError):
+                threshold = DEFAULT_LOW_STOCK_THRESHOLD
+
+        quantity = row.get('total_quantity') or Decimal('0.00')
+        if quantity <= threshold:
+            items.append({
+                "id": row['product_id'],
+                "product_id": row['product_id'],
+                "product_name": row['product__name'],
+                "sku": row['product__sku'],
+                "current_stock": quantity,
+                "branch_id": str(row['branch_id']),
+                "branch_name": row['branch__name'],
+                "reorder_level": threshold,
+            })
+
+    items.sort(key=lambda item: (item['current_stock'], item['product_name'], item['branch_name']))
+    return items
 
 
 def get_organization_stock_levels(*, user):

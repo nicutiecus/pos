@@ -50,11 +50,15 @@ def get_trial_balance(*, tenant, as_of_date=None):
 
 
 def get_receivables(*, tenant):
-    """Returns customers with an active debt balance, ordered by highest debt[cite: 1]."""
-    return Customer.objects.filter(
-        tenant=tenant, 
-        current_debt__gt=0
-    ).order_by('-current_debt')
+    """Returns customers with an active debt balance from the customer ledger."""
+    from sales.selectors import annotate_customer_ledger_debt
+    return (
+        annotate_customer_ledger_debt(
+            Customer.objects.filter(tenant=tenant)
+        )
+        .filter(ledger_debt__gt=0)
+        .order_by('-ledger_debt')
+    )
 
 def get_customer_ledger(*, tenant, customer_id: str):
     """Returns the chronological ledger entries for a specific customer[cite: 1]."""
@@ -148,10 +152,12 @@ def get_profit_and_loss(*, tenant, start_date=None, end_date=None, include_closi
             sales_revenue.append(acc)
 
     # 2. Categorize Expenses
-    cogs, operating_expenses, finance_costs, tax_expenses, other_expenses = [], [], [], [], []
+    cogs, operating_expenses, bad_debt_expenses, finance_costs, tax_expenses, other_expenses = [], [], [], [], [], []
     for acc in expenses:
         if acc.account_sub_type == 'Cost of Goods Sold':
             cogs.append(acc)
+        elif acc.account_sub_type == 'Bad Debt Expense':
+            bad_debt_expenses.append(acc)
         elif acc.account_sub_type == 'Finance Cost':
             finance_costs.append(acc)
         elif acc.account_sub_type == 'Tax Expense':
@@ -175,13 +181,14 @@ def get_profit_and_loss(*, tenant, start_date=None, end_date=None, include_closi
 
     t_cogs = sum_net(cogs, False)
     t_op_expenses = sum_net(operating_expenses, False)
+    t_bad_debt_expenses = sum_net(bad_debt_expenses, False)
     t_finance_costs = sum_net(finance_costs, False)
     t_tax_expenses = sum_net(tax_expenses, False)
     t_other_expenses = sum_net(other_expenses, False)
 
     # 4. Multi-Step Margins
     gross_profit = t_sales_revenue - t_cogs
-    operating_profit = gross_profit + t_other_op_revenue - t_op_expenses
+    operating_profit = gross_profit + t_other_op_revenue - t_op_expenses - t_bad_debt_expenses
     profit_before_tax = operating_profit + t_other_income - t_other_expenses - t_finance_costs
     net_profit = profit_before_tax - t_tax_expenses
 
@@ -191,6 +198,7 @@ def get_profit_and_loss(*, tenant, start_date=None, end_date=None, include_closi
         "other_income": other_income,
         "cogs": cogs,
         "operating_expenses": operating_expenses,
+        "bad_debt_expenses": bad_debt_expenses,
         "finance_costs": finance_costs,
         "tax_expenses": tax_expenses,
         "other_expenses": other_expenses,
@@ -201,6 +209,7 @@ def get_profit_and_loss(*, tenant, start_date=None, end_date=None, include_closi
             "total_cogs": t_cogs,
             "gross_profit": gross_profit,
             "total_operating_expenses": t_op_expenses,
+            "total_bad_debt_expenses": t_bad_debt_expenses,
             "operating_profit": operating_profit,
             "total_finance_costs": t_finance_costs,
             "total_tax_expenses": t_tax_expenses,

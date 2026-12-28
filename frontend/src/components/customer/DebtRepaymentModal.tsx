@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
+import { toast } from 'sonner';
 import api from '../../api/axiosInstance';
+import { getApiErrorMessage } from '../../utils/apiError';
 import {type Customer } from './CustomerEditModal';
 
 interface Branch {
@@ -45,7 +47,7 @@ const DebtRepaymentModal: React.FC<DebtRepaymentModalProps> = ({
   const handleProcessPayment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!paymentForm.branch_id) {
-      alert("Error: Branch ID is required to process this payment.");
+      toast.error('Please select a branch before recording this payment.');
       return;
     }
 
@@ -61,12 +63,25 @@ const DebtRepaymentModal: React.FC<DebtRepaymentModalProps> = ({
       const res = await api.post(`/sales/customers/${customer.id}/pay-debt/`, payload);
       const data = res.data;
 
-      alert(`✅ ${data.message}\n\nAmount Paid: ₦${Number(data.amount).toLocaleString()}\nNew Balance: ₦${Number(data.new_balance).toLocaleString()}\nReceipt #: ${data.receipt_no}`);
+      const successDescription = `Amount paid: ₦${Number(data.amount).toLocaleString()}\nNew balance: ₦${Number(data.new_balance).toLocaleString()}${data.receipt_no ? `\nReceipt: ${data.receipt_no}` : ''}`;
+      if (data.warning) {
+        toast.warning(data.message || 'Payment recorded, but not posted to accounting.', {
+          description: `${data.warning}\n\n${successDescription}`,
+          duration: 10000,
+        });
+      } else {
+        toast.success(data.message || 'Payment recorded successfully.', {
+          description: successDescription,
+          duration: 6000,
+        });
+      }
       
       onSuccess();
       onClose();
     } catch (err: any) {
-      alert(`Payment failed: ${err.response?.data?.message || err.message}`);
+      toast.error(
+        getApiErrorMessage(err, 'We could not record this payment. Please try again.')
+      );
     } finally {
       setIsProcessingPayment(false);
     }
@@ -85,7 +100,9 @@ const DebtRepaymentModal: React.FC<DebtRepaymentModalProps> = ({
         
         <div className="p-5 bg-gray-50 border-b border-gray-100 flex justify-between items-center">
           <span className="text-sm font-bold text-gray-500 uppercase">{isAdmin ? 'Total Owed:' : 'Branch Debt Owed:'}</span>
-          <span className="text-xl font-extrabold text-red-600">₦{Number(customer.current_debt).toLocaleString()}</span>
+          <span className="text-xl font-extrabold text-red-600">
+            ₦{Number(isAdmin ? customer.current_debt : customer.branch_specific_debt).toLocaleString()}
+          </span>
         </div>
 
         <form onSubmit={handleProcessPayment} className="p-5 space-y-4">

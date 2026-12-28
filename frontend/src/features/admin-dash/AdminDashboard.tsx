@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
+import { toast } from 'sonner';
 import api from '../../api/axiosInstance';
+import { getApiErrorMessage } from '../../utils/apiError';
 import { 
   BarChart, Bar, LineChart, Line, XAxis, YAxis, 
   CartesianGrid, Tooltip, ResponsiveContainer 
@@ -23,7 +25,7 @@ interface LowStockItem {
 }
 
 interface BranchPerformance {
-  id: number;
+  id: string;
   name: string;
   today_revenue: number;
   today_orders: number;
@@ -44,42 +46,73 @@ const AdminDashboard: React.FC = () => {
   const userName = localStorage.getItem('userName')?.split('@')[0] || 'Admin';
 
   useEffect(() => {
-    const fetchDashboardData = async () => {
-      setIsLoading(true);
+    let isMounted = true;
+    let latestRequest = 0;
+
+    const fetchDashboardData = async (showLoader = false, notifyOnError = false) => {
+      const requestNumber = ++latestRequest;
+      if (showLoader && isMounted) setIsLoading(true);
+
       try {
         const [summaryRes, stockRes, branchRes, trendRes] = await Promise.allSettled([
           api.get('/reports/dashboard/summary/'),
           api.get('/inventory/low-stock/'),
           api.get('/reports/branches/performance/'),
-          api.get('/reports/revenue-trend/') // New endpoint for the Line Chart
+          api.get('/reports/revenue-trend/')
         ]);
+
+        if (!isMounted || requestNumber !== latestRequest) return;
 
         if (summaryRes.status === 'fulfilled') setMetrics(summaryRes.value.data);
         if (stockRes.status === 'fulfilled') setLowStock(stockRes.value.data);
         if (branchRes.status === 'fulfilled') setBranchStats(branchRes.value.data);
-        
-        // If the trend endpoint exists, use it. Otherwise, inject fallback dummy data for presentation.
-        if (trendRes.status === 'fulfilled' && trendRes.value.data?.length > 0) {
-            setRevenueTrend(trendRes.value.data);
-        } else {
-            setRevenueTrend([
-                { date: 'Mon', revenue: 120000 },
-                { date: 'Tue', revenue: 150000 },
-                { date: 'Wed', revenue: 180000 },
-                { date: 'Thu', revenue: 140000 },
-                { date: 'Fri', revenue: 210000 },
-                { date: 'Sat', revenue: 260000 },
-                { date: 'Sun', revenue: 230000 },
-            ]);
+        setRevenueTrend(
+          trendRes.status === 'fulfilled' && Array.isArray(trendRes.value.data)
+            ? trendRes.value.data
+            : []
+        );
+
+        const failures = [summaryRes, stockRes, branchRes, trendRes].filter(
+          (result): result is PromiseRejectedResult => result.status === 'rejected'
+        );
+        if (failures.length > 0 && notifyOnError) {
+          toast.error(
+            getApiErrorMessage(
+              failures[0].reason,
+              'We could not load some dashboard data. Please refresh and try again.'
+            )
+          );
         }
       } catch (err) {
         console.error("Failed to fetch dashboard data", err);
+        if (isMounted && notifyOnError) {
+          toast.error(
+            getApiErrorMessage(err, 'We could not load the dashboard. Please refresh and try again.')
+          );
+        }
       } finally {
-        setIsLoading(false);
+        if (showLoader && isMounted) setIsLoading(false);
       }
     };
 
-    fetchDashboardData();
+    fetchDashboardData(true, true);
+
+    // Keep the dashboard fresh without requiring a manual page refresh.
+    const refreshInterval = window.setInterval(() => fetchDashboardData(), 30000);
+    const handleFocus = () => fetchDashboardData(false, true);
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') fetchDashboardData(false, true);
+    };
+
+    window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      isMounted = false;
+      window.clearInterval(refreshInterval);
+      window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
   }, []);
 
   if (isLoading) {
@@ -110,19 +143,19 @@ const AdminDashboard: React.FC = () => {
         <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100 border-l-4 border-l-blue-500 hover:shadow-md transition-shadow">
           <div className="text-sm font-bold text-gray-500 uppercase tracking-wider mb-2">Total Revenue (Today)</div>
           <div className="text-3xl font-black text-gray-900">
-            ₦{metrics?.total_revenue?.toLocaleString() || '0'}
+            {metrics ? `₦${Number(metrics.total_revenue).toLocaleString()}` : '—'}
           </div>
         </div>
         <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100 border-l-4 border-l-green-500 hover:shadow-md transition-shadow">
           <div className="text-sm font-bold text-gray-500 uppercase tracking-wider mb-2">Total Orders (Today)</div>
           <div className="text-3xl font-black text-gray-900">
-            {metrics?.total_orders?.toLocaleString() || '0'}
+            {metrics ? metrics.total_orders.toLocaleString() : '—'}
           </div>
         </div>
         <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100 border-l-4 border-l-purple-500 hover:shadow-md transition-shadow">
           <div className="text-sm font-bold text-gray-500 uppercase tracking-wider mb-2">Active Cashiers</div>
           <div className="text-3xl font-black text-gray-900">
-            {metrics?.active_cashiers || '0'}
+            {metrics ? metrics.active_cashiers.toLocaleString() : '—'}
           </div>
         </div>
       </div>
@@ -134,18 +167,24 @@ const AdminDashboard: React.FC = () => {
         <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100 flex flex-col h-96">
             <h3 className="font-bold text-gray-800 mb-4 border-b pb-2">7-Day Revenue Trend</h3>
             <div className="flex-1 w-full h-full">
-                <ResponsiveContainer width="100%" height="100%">
-                    <LineChart data={revenueTrend} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                        <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E5E7EB" />
-                        <XAxis dataKey="date" axisLine={false} tickLine={false} tick={{ fontSize: 12, fill: '#6B7280' }} />
-                        <YAxis axisLine={false} tickLine={false} tick={{ fontSize: 12, fill: '#6B7280' }} tickFormatter={(value) => `₦${value/1000}k`} />
-                        <Tooltip 
-                            formatter={(value: any) => [`₦${value.toLocaleString()}`, 'Revenue']}
-                            contentStyle={{ borderRadius: '8px', border: 'none', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)' }}
-                        />
-                        <Line type="monotone" dataKey="revenue" stroke="#3B82F6" strokeWidth={3} dot={{ r: 4, fill: '#3B82F6', strokeWidth: 2, stroke: '#fff' }} activeDot={{ r: 6 }} />
-                    </LineChart>
-                </ResponsiveContainer>
+                {revenueTrend.length > 0 ? (
+                    <ResponsiveContainer width="100%" height="100%">
+                        <LineChart data={revenueTrend} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+                            <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E5E7EB" />
+                            <XAxis dataKey="date" axisLine={false} tickLine={false} tick={{ fontSize: 12, fill: '#6B7280' }} />
+                            <YAxis axisLine={false} tickLine={false} tick={{ fontSize: 12, fill: '#6B7280' }} tickFormatter={(value) => `₦${value/1000}k`} />
+                            <Tooltip 
+                                formatter={(value: any) => [`₦${value.toLocaleString()}`, 'Revenue']}
+                                contentStyle={{ borderRadius: '8px', border: 'none', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)' }}
+                            />
+                            <Line type="monotone" dataKey="revenue" stroke="#3B82F6" strokeWidth={3} dot={{ r: 4, fill: '#3B82F6', strokeWidth: 2, stroke: '#fff' }} activeDot={{ r: 6 }} />
+                        </LineChart>
+                    </ResponsiveContainer>
+                ) : (
+                    <div className="flex h-full items-center justify-center text-sm text-gray-500">
+                        No completed sales in the last 7 days.
+                    </div>
+                )}
             </div>
         </div>
 
@@ -153,19 +192,25 @@ const AdminDashboard: React.FC = () => {
         <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100 flex flex-col h-96">
             <h3 className="font-bold text-gray-800 mb-4 border-b pb-2">Today's Revenue by Branch</h3>
             <div className="flex-1 w-full h-full">
-                <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={branchStats} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                        <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E5E7EB" />
-                        <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fontSize: 12, fill: '#6B7280' }} />
-                        <YAxis axisLine={false} tickLine={false} tick={{ fontSize: 12, fill: '#6B7280' }} tickFormatter={(value) => `₦${value/1000}k`} />
-                        <Tooltip 
-                            cursor={{ fill: '#F3F4F6' }}
-                            formatter={(value: any) => [`₦${value.toLocaleString()}`, 'Revenue']}
-                            contentStyle={{ borderRadius: '8px', border: 'none', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)' }}
-                        />
-                        <Bar dataKey="today_revenue" fill="#10B981" radius={[4, 4, 0, 0]} barSize={40} />
-                    </BarChart>
-                </ResponsiveContainer>
+                {branchStats.length > 0 ? (
+                    <ResponsiveContainer width="100%" height="100%">
+                        <BarChart data={branchStats} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+                            <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E5E7EB" />
+                            <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fontSize: 12, fill: '#6B7280' }} />
+                            <YAxis axisLine={false} tickLine={false} tick={{ fontSize: 12, fill: '#6B7280' }} tickFormatter={(value) => `₦${value/1000}k`} />
+                            <Tooltip 
+                                cursor={{ fill: '#F3F4F6' }}
+                                formatter={(value: any) => [`₦${value.toLocaleString()}`, 'Revenue']}
+                                contentStyle={{ borderRadius: '8px', border: 'none', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)' }}
+                            />
+                            <Bar dataKey="today_revenue" fill="#10B981" radius={[4, 4, 0, 0]} barSize={40} />
+                        </BarChart>
+                    </ResponsiveContainer>
+                ) : (
+                    <div className="flex h-full items-center justify-center text-sm text-gray-500">
+                        No branch performance data available.
+                    </div>
+                )}
             </div>
         </div>
 

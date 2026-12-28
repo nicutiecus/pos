@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
+import { toast } from 'sonner';
 import api from '../../api/axiosInstance';
+import { getApiErrorMessage } from '../../utils/apiError';
 
 export interface Customer {
   id: number;
@@ -8,6 +10,7 @@ export interface Customer {
   credit_limit: number;
   current_debt: number;
   branch_specific_debt: number;
+  has_branch_interaction?: boolean;
   created_at?: string;
 }
 
@@ -38,10 +41,13 @@ const CustomerEditModal: React.FC<CustomerEditModalProps> = ({ isOpen, onClose, 
       } else {
         await api.post('/sales/customers/', formData);
       }
+      toast.success(formData.id ? 'Customer updated successfully.' : 'Customer created successfully.');
       onSuccess();
       onClose();
     } catch (err: any) {
-      alert(`Failed to save customer: ${err.response?.data?.message || err.message}`);
+      toast.error(
+        getApiErrorMessage(err, 'We could not save this customer. Please try again.')
+      );
     } finally {
       setIsSaving(false);
     }

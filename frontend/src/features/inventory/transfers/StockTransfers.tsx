@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { toast } from 'sonner';
 import api from '../../../api/axiosInstance';
 // We don't necessarily need the custom date formatter if the backend sends "formatted_date", 
 // but we'll keep it just in case we need to format other dates.
@@ -80,11 +81,11 @@ const StockTransfers: React.FC = () => {
   const handleCreateTransfer = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!formData.source_branch_id || !formData.destination_branch_id || !formData.product_id || !formData.quantity) {
-        alert("Please fill all fields.");
+        toast.error("Please fill in all required fields.");
         return;
     }
     if (formData.source_branch_id === formData.destination_branch_id) {
-        alert("Source and Destination branches must be different.");
+        toast.error("Source and destination branches must be different.");
         return;
     }
 
@@ -98,7 +99,7 @@ const StockTransfers: React.FC = () => {
       };
 
       await api.post('/inventory/transfers/initiate/', payload);
-      alert("Transfer initiated successfully!");
+      toast.success("Transfer initiated successfully.");
       
       // Reset form & refresh list
       setFormData(prev => ({ ...prev, product_id: '', quantity: '' }));
@@ -107,7 +108,7 @@ const StockTransfers: React.FC = () => {
       setActiveTab('HISTORY');
       
     } catch (err: any) {
-      alert(`Transfer failed: ${err.response?.data?.message || err.message}`);
+      toast.error(`We could not start the transfer: ${err.response?.data?.message || err.message}`);
     } finally {
       setIsSubmitting(false);
     }
@@ -118,13 +119,13 @@ const StockTransfers: React.FC = () => {
     
     try {
         await api.post(`/inventory/transfers/${transferId}/accept/`);
-        alert("Transfer accepted! Stock added to inventory.");
+        toast.success("Transfer accepted and stock added to inventory.");
         
         // Refresh list
         const res = await api.get('/inventory/transfers/logs');
         setTransfers(res.data);
     } catch (err: any) {
-        alert(`Failed to accept transfer: ${err.response?.data?.message || err.message}`);
+        toast.error(`We could not process this transfer: ${err.response?.data?.message || err.message}`);
     }
   };
 
@@ -133,13 +134,13 @@ const StockTransfers: React.FC = () => {
     
     try {
         await api.post(`/inventory/transfers/${transferId}/reject/`);
-        alert("Transfer rejected! Stock not added to your inventory.");
+        toast.info("Transfer rejected. No stock was added to inventory.");
         
         // Refresh list
         const res = await api.get('/inventory/transfers/logs');
         setTransfers(res.data);
     } catch (err: any) {
-        alert(`Failed to accept transfer: ${err.response?.data?.message || err.message}`);
+        toast.error(`We could not process this transfer: ${err.response?.data?.message || err.message}`);
     }
   };
 

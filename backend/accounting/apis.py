@@ -11,10 +11,14 @@ from .serializers import (AccountListSerializer, AccountCreateSerializer, Accoun
                           TrialBalanceSerializer, ReceivableSerializer, CustomerLedgerSerializer,
                           PayableSerializer, SupplierLedgerSerializer, ReportAccountSerializer,
                           AccountingSettingsSerializer, FinancialYearCreateSerializer, FinancialYearSerializer,
-                          AccountingPeriodUpdateSerializer)
+                          AccountingPeriodUpdateSerializer, OpeningBalancePostSerializer)
 from .services import (create_account_service, update_account_service, create_manual_journal_entry,
                        reverse_journal_entry_service, perform_year_end_close_service, create_financial_year_service,
-                       update_accounting_period_status)
+                       update_accounting_period_status, get_opening_balance_status,
+                       post_opening_balance_service,
+                       are_required_accounting_mappings_complete,
+                       ensure_strict_mode_lock,
+                       is_strict_mode_locked_for_settings)
 from .selectors import (get_general_ledger, get_trial_balance, get_receivables, get_customer_ledger,
                         get_payables, get_supplier_ledger, get_cash_and_bank_balances, get_profit_and_loss,
                         get_balance_sheet, get_cash_flow, get_tax_report, get_opening_balance, get_accounting_settings,
@@ -249,6 +253,7 @@ class ProfitLossReportApi(views.APIView):
             "other_income": ReportAccountSerializer(data['other_income'], many=True).data,
             "cogs": ReportAccountSerializer(data['cogs'], many=True).data,
             "operating_expenses": ReportAccountSerializer(data['operating_expenses'], many=True).data,
+            "bad_debt_expenses": ReportAccountSerializer(data.get('bad_debt_expenses', []), many=True).data,
             "finance_costs": ReportAccountSerializer(data['finance_costs'], many=True).data,
             "tax_expenses": ReportAccountSerializer(data['tax_expenses'], many=True).data,
             "other_expenses": ReportAccountSerializer(data['other_expenses'], many=True).data,
@@ -302,12 +307,30 @@ class AccountingSettingsApi(views.APIView):
     permission_classes = [IsAuthenticated, IsTenantAdmin]
 
     def get(self, request):
-        settings = get_accounting_settings(tenant=request.user.tenant)
+        settings = ensure_strict_mode_lock(get_accounting_settings(tenant=request.user.tenant))
         serializer = AccountingSettingsSerializer(settings, context={'request': request})
         return Response(serializer.data, status=status.HTTP_200_OK)
 
     def patch(self, request):
         settings = get_accounting_settings(tenant=request.user.tenant)
+        was_locked = is_strict_mode_locked_for_settings(settings)
+
+        incoming_strict = request.data.get('accounting_strict_mode', None)
+        if incoming_strict is not None:
+            if isinstance(incoming_strict, str):
+                incoming_bool = incoming_strict.strip().lower() in ('true', '1', 'yes', 'on')
+            else:
+                incoming_bool = bool(incoming_strict)
+            if was_locked and not incoming_bool:
+                return Response(
+                    {"error": (
+                        "Strict accounting mode is locked because accounting is configured. "
+                        "It cannot be turned off. If you remove an account mapping, restore it "
+                        "in Accounting Settings so transactions can be posted safely."
+                    )},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
         serializer = AccountingSettingsSerializer(
             settings, 
             data=request.data, 
@@ -315,8 +338,54 @@ class AccountingSettingsApi(views.APIView):
             context={'request': request}
         )
         serializer.is_valid(raise_exception=True)
-        serializer.save()
-        return Response(serializer.data, status=status.HTTP_200_OK)
+        settings = serializer.save()
+        settings = ensure_strict_mode_lock(settings)
+        response_serializer = AccountingSettingsSerializer(settings, context={'request': request})
+        return Response(response_serializer.data, status=status.HTTP_200_OK)
+
+class OpeningBalanceApi(views.APIView):
+    """GET/POST /api/accounting/opening-balances/
+
+    Preview and post go-forward opening balances (AR, AP, Inventory, Equity)
+    so debts/stock that existed before accounting was enabled are represented
+    in the General Ledger.
+    """
+    permission_classes = [IsAuthenticated, IsTenantAdmin]
+
+    def get(self, request):
+        data = get_opening_balance_status(request.user.tenant)
+        return Response(data, status=status.HTTP_200_OK)
+
+    def post(self, request):
+        serializer = OpeningBalancePostSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        try:
+            entry = post_opening_balance_service(
+                user=request.user,
+                posting_date=serializer.validated_data.get('posting_date'),
+                equity_account_id=serializer.validated_data.get('equity_account_id'),
+            )
+            summary = getattr(entry, 'opening_balance_summary', {})
+            message = f"Opening balances posted on {entry.date} (Journal #{entry.id})."
+            if summary:
+                message = (
+                    f"Opening balances posted on {entry.date} (Journal #{entry.id}): "
+                    f"Accounts Receivable ₦{Decimal(summary.get('accounts_receivable', 0)):,.2f}, "
+                    f"Inventory ₦{Decimal(summary.get('inventory', 0)):,.2f}, "
+                    f"Accounts Payable ₦{Decimal(summary.get('accounts_payable', 0)):,.2f}, "
+                    f"Opening Equity ₦{Decimal(summary.get('equity', 0)):,.2f}."
+                )
+            return Response({
+                "message": message,
+                "summary": summary,
+                "journal_entry": JournalEntrySerializer(entry).data,
+                "status": get_opening_balance_status(request.user.tenant),
+            }, status=status.HTTP_201_CREATED)
+        except ValidationError as e:
+            message = e.messages[0] if getattr(e, 'messages', None) else str(e)
+            return Response({"error": message}, status=status.HTTP_400_BAD_REQUEST)
+
 
 class YearEndCloseApi(views.APIView):
     permission_classes = [IsAuthenticated, IsTenantAdmin]

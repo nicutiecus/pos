@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, type FormEvent, type ChangeEvent } from 'react';
+import { toast } from 'sonner';
 import api from '../../api/axiosInstance';
 import { isAxiosError } from 'axios';
 import { formatBackendDate } from '../../utils/dateFormatter';
@@ -166,7 +167,7 @@ const Suppliers: React.FC = () => {
     e.preventDefault();
     if (!paymentSupplier) return;
     if (!creditPaymentForm.branch_id) {
-      alert("Error: Branch ID is required to process this payment.");
+      toast.error("Please select a branch before recording this payment.");
       return;
     }
 
@@ -182,7 +183,7 @@ const Suppliers: React.FC = () => {
       const res = await api.post(`/inventory/suppliers/${paymentSupplier.id}/accounts-payable/`, payload);
       const data = res.data;
 
-      alert(`✅ ${data.message}\n\nAmount Paid: ₦${Number(data.amount).toLocaleString()}\nNew Balance: ₦${Number(data.new_balance).toLocaleString()}\nReceipt #: ${data.receipt_no}`);
+      toast.success(data.message || "Payment recorded successfully.", { description: `Amount paid: ₦${Number(data.amount).toLocaleString()}\nNew balance: ₦${Number(data.new_balance).toLocaleString()}${data.receipt_no ? `\nReceipt: ${data.receipt_no}` : ""}`, duration: 6000 });
 
       setIsPaymentModalOpen(false);
       await fetchSuppliers();
@@ -190,9 +191,9 @@ const Suppliers: React.FC = () => {
     } catch (err) {
       // FIX: Proper type narrowing for Axios errors
       if (isAxiosError(err)) {
-         alert(`Payment failed: ${err.response?.data?.message || err.message}`);
+         toast.error(`We could not record this payment: ${err.response?.data?.message || err.message}`);
       } else {
-         alert(`Payment failed: ${(err as Error).message}`);
+         toast.error(`We could not record this payment: ${(err as Error).message}`);
       }
     } finally {
       setIsProcessingPayment(false);

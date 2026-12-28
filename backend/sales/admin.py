@@ -1,6 +1,7 @@
 from django.contrib import admin
 from .models import (Customer, SalesOrder, CustomerLedger, 
-                     ShiftReport, Payment, SaleItem)
+                     ShiftReport, Payment, SaleItem, BadDebtWriteOff,
+                     BadDebtWriteOffReversal, BadDebtRecovery)
 
 class CustomerLedgerInline(admin.TabularInline):
     model= CustomerLedger
@@ -38,3 +39,20 @@ class CustomerLedgerAdmin(admin.ModelAdmin):
 @admin.register(SaleItem)
 class SaleItemAdmin(admin.ModelAdmin):
     list_display= ("order","product","batch")
+
+
+@admin.register(BadDebtWriteOff)
+class BadDebtWriteOffAdmin(admin.ModelAdmin):
+    list_display = ("reference_number", "customer", "amount", "status", "created_at")
+    list_filter = ("status", "branch")
+    search_fields = ("reference_number", "customer__name")
+
+
+@admin.register(BadDebtWriteOffReversal)
+class BadDebtWriteOffReversalAdmin(admin.ModelAdmin):
+    list_display = ("write_off", "amount", "created_at")
+
+
+@admin.register(BadDebtRecovery)
+class BadDebtRecoveryAdmin(admin.ModelAdmin):
+    list_display = ("reference_number", "write_off", "customer", "amount", "method", "created_at")

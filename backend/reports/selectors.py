@@ -3,8 +3,10 @@ from django.db.models import Sum, F, Count, DecimalField, Q
 from django.db.models.functions import TruncDate, Coalesce
 from django.utils import timezone
 from sales.models import SalesOrder, SaleItem, Customer, Payment, CustomerLedger
+from sales.selectors import get_total_customer_ledger_debt
 from inventory.models import InventoryBatch, Product, ProductPriceHistory
 from finance.models import Expense
+from common.models import Branch
 from django.utils.dateparse import parse_date
 
 from decimal import Decimal
@@ -145,8 +147,8 @@ def get_dashboard_metrics(*, user, branch_id=None, start_date=None, end_date=Non
     # Total Expenses (Sum of all expenses)
     total_expenses = expense_qs.aggregate(total=Sum('amount'))['total'] or 0.00
     
-    # Outstanding Debt (Sum of all customer current_debt)
-    total_debt = customer_qs.aggregate(total=Sum('current_debt'))['total'] or 0.00
+    # Outstanding Debt (sum of customer ledger balances)
+    total_debt = get_total_customer_ledger_debt(tenant=user.tenant)
 
     # Calculate Net Profit (Revenue - Expenses)
     # Note: To be 100% accurate, you'd subtract Cost of Goods Sold (COGS) too, 
@@ -163,13 +165,93 @@ def get_dashboard_metrics(*, user, branch_id=None, start_date=None, end_date=Non
 
 
 
+def get_today_dashboard_summary(*, user, branch_id=None):
+    """
+    Returns today's completed-sales summary for the admin dashboard cards.
+    """
+    today = timezone.now().date()
+    admin_roles = ['Admin', 'Tenant_Admin', 'Super_Admin']
+
+    orders = SalesOrder.objects.filter(
+        tenant=user.tenant,
+        status=SalesOrder.OrderStatus.COMPLETED,
+        created_at__date=today,
+    )
+
+    if getattr(user, 'role', '') not in admin_roles and not user.is_superuser:
+        branch_id = user.branch_id
+        if not branch_id:
+            orders = orders.none()
+
+    if branch_id:
+        orders = orders.filter(branch_id=branch_id)
+
+    aggregates = orders.aggregate(
+        total_revenue=Sum('total_amount'),
+        total_orders=Count('id'),
+        active_cashiers=Count('user', distinct=True),
+    )
+
+    return {
+        "total_revenue": aggregates['total_revenue'] or Decimal('0.00'),
+        "total_orders": aggregates['total_orders'] or 0,
+        "active_cashiers": aggregates['active_cashiers'] or 0,
+    }
+
+
+def get_branch_performance_today(*, user, branch_id=None):
+    """
+    Returns today's completed-sales totals per branch for the dashboard chart.
+    """
+    today = timezone.now().date()
+    admin_roles = ['Admin', 'Tenant_Admin', 'Super_Admin']
+
+    if getattr(user, 'role', '') not in admin_roles and not user.is_superuser:
+        branch_id = user.branch_id
+        if not branch_id:
+            return []
+
+    branches = Branch.objects.filter(tenant=user.tenant).order_by('name')
+    if branch_id:
+        branches = branches.filter(id=branch_id)
+
+    orders = SalesOrder.objects.filter(
+        tenant=user.tenant,
+        status=SalesOrder.OrderStatus.COMPLETED,
+        created_at__date=today,
+    )
+    if branch_id:
+        orders = orders.filter(branch_id=branch_id)
+
+    performance_by_branch = {
+        str(row['branch_id']): row
+        for row in orders.values('branch_id').annotate(
+            today_revenue=Sum('total_amount'),
+            today_orders=Count('id'),
+        )
+    }
+
+    performance = []
+    for branch in branches:
+        row = performance_by_branch.get(str(branch.id))
+        performance.append({
+            "id": str(branch.id),
+            "name": branch.name,
+            "today_revenue": (row['today_revenue'] if row else None) or Decimal('0.00'),
+            "today_orders": (row['today_orders'] if row else 0) or 0,
+        })
+
+    return performance
+
+
 def get_7_day_revenue_trend(*, user, branch_id=None):
     today = timezone.now().date()
     start_date = today - timedelta(days=6)
 
-    # 1. Base Query
+    # 1. Base Query (completed sales only)
     qs = SalesOrder.objects.filter(
         tenant=user.tenant,
+        status=SalesOrder.OrderStatus.COMPLETED,
         created_at__date__gte=start_date,
         created_at__date__lte=today
     )
@@ -319,6 +401,7 @@ def get_branch_eod_report(*, user, branch_id: str, target_date: str = None):
     ).aggregate(
         repaid=Coalesce(Sum('amount', filter=Q(transaction_type=CustomerLedger.TransactionType.PAYMENT)), Decimal('0.00'), output_field=DecimalField()),
         reversed_total=Coalesce(Sum('amount', filter=Q(transaction_type=CustomerLedger.TransactionType.REVERSAL)), Decimal('0.00'), output_field=DecimalField()),
+        recovered_bad_debt=Coalesce(Sum('amount', filter=Q(transaction_type=CustomerLedger.TransactionType.BAD_DEBT_RECOVERY)), Decimal('0.00'), output_field=DecimalField()),
     )
 
     # 6. Price Changes During the Day
@@ -364,6 +447,7 @@ def get_branch_eod_report(*, user, branch_id: str, target_date: str = None):
             "total_sales_profit": total_profit,
             "total_debt_repayment_collected": debt_totals['repaid'] - debt_totals['reversed_total'],
             "total_debt_repayment_reversed": debt_totals['reversed_total'],
+            "total_bad_debt_recovery_collected": debt_totals['recovered_bad_debt'],
             "total_credit_sales": total_credit_sales,
             "number_of_active_cashiers": sales_aggregates['cashier_count'],
         },
@@ -413,6 +497,7 @@ def get_periodic_report(*, user, branch_id: str = None, start_date: str = None, 
         transaction_type__in=[
             CustomerLedger.TransactionType.PAYMENT,
             CustomerLedger.TransactionType.REVERSAL,
+            CustomerLedger.TransactionType.BAD_DEBT_RECOVERY,
         ],
     )
 
@@ -500,6 +585,7 @@ def get_periodic_report(*, user, branch_id: str = None, start_date: str = None, 
     debt_totals = ledger_qs.aggregate(
         repaid=Coalesce(Sum('amount', filter=Q(transaction_type=CustomerLedger.TransactionType.PAYMENT)), Decimal('0.00'), output_field=DecimalField()),
         reversed_total=Coalesce(Sum('amount', filter=Q(transaction_type=CustomerLedger.TransactionType.REVERSAL)), Decimal('0.00'), output_field=DecimalField()),
+        recovered_bad_debt=Coalesce(Sum('amount', filter=Q(transaction_type=CustomerLedger.TransactionType.BAD_DEBT_RECOVERY)), Decimal('0.00'), output_field=DecimalField()),
     )
 
     # 7. Credit sales (built from sales_qs, so voided orders are excluded)
@@ -529,6 +615,7 @@ def get_periodic_report(*, user, branch_id: str = None, start_date: str = None, 
             "total_sales_profit": total_profit,
             "total_debt_repayment_collected": debt_totals['repaid'] - debt_totals['reversed_total'],
             "total_debt_repayment_reversed": debt_totals['reversed_total'],
+            "total_bad_debt_recovery_collected": debt_totals['recovered_bad_debt'],
             "total_credit_sales": total_credit_sales,
             "number_of_active_cashiers": sales_aggregates['cashier_count'],
         },

@@ -1,7 +1,10 @@
 import React, { useState, useEffect } from 'react';
+import { toast } from 'sonner';
 import { useAppSelector, useAppDispatch } from '../../store/hooks';
 import { clearCart } from '../../store/slices/cartSlice';
 import api from '../../api/axiosInstance';
+import { getApiErrorMessage } from '../../utils/apiError';
+import type { ReceiptData } from './ReceiptTemplate';
 // --- IMPORT OFFLINE DB UTILITY ---
 import { saveOfflineOrder } from '../../utils/offlineDb';
 
@@ -10,6 +13,7 @@ interface Props {
   total: number;
   discountAmount?: number;
   onClose: () => void;
+  onSaleComplete?: (receipt: ReceiptData) => void;
 }
 
 interface Customer {
@@ -26,7 +30,7 @@ interface PaymentLine {
   reference?: string;
 }
 
-const PaymentModal: React.FC<Props> = ({ total, discountAmount=0, onClose }) => {
+const PaymentModal: React.FC<Props> = ({ total, discountAmount=0, onClose, onSaleComplete }) => {
   const dispatch = useAppDispatch();
   const cartItems = useAppSelector(state => state.cart.items);
 
@@ -49,6 +53,10 @@ const PaymentModal: React.FC<Props> = ({ total, discountAmount=0, onClose }) => 
   const [isCreditSale, setIsCreditSale] = useState(false);
   const [allowOverpayment, setAllowOverpayment] = useState(false);
   const [isLoadingSettings, setIsLoadingSettings] = useState(true);
+  const [pendingWarningSale, setPendingWarningSale] = useState<{
+    receipt: ReceiptData;
+    message: string;
+  } | null>(null);
 
   // --- Calculations ---
   const totalPaid = paymentLines.reduce((sum, line) => sum + Number(line.amount || 0), 0);
@@ -148,38 +156,120 @@ const PaymentModal: React.FC<Props> = ({ total, discountAmount=0, onClose }) => 
         setNewCustomerForm({ name: '', phone: '' });
         
     } catch (err: any) {
-        alert(`Failed to create customer: ${err.response?.data?.message || err.message}`);
+        toast.error(
+          getApiErrorMessage(err, 'We could not create this customer. Please try again.')
+        );
     } finally {
         setIsSubmittingCustomer(false);
     }
   };
 
+  const buildReceiptPayload = (saleId?: string): ReceiptData => {
+    const branchName = localStorage.getItem('branchName') || 'Main Branch';
+    const businessName = localStorage.getItem('businessName') || 'Business Name';
+    const cashierName = localStorage.getItem('userName')?.split('@')[0] || 'Cashier';
+    const paymentMethod =
+      Array.from(new Set(paymentLines.filter((line) => Number(line.amount) > 0).map((line) => line.method))).join(', ') ||
+      'Cash';
+
+    return {
+      businessName,
+      branchName,
+      receiptNumber: saleId ? String(saleId).slice(0, 8).toUpperCase() : `LOCAL-${Date.now().toString().slice(-6)}`,
+      date: new Date().toISOString(),
+      cashierName,
+      customerName: selectedCustomer?.name || 'Walk-in Customer',
+      items: cartItems.map((item) => ({
+        product_name: item.name,
+        quantity: item.quantity,
+        unit_price: item.price,
+        total: Number(item.price) * Number(item.quantity),
+      })),
+      subtotal: total,
+      tax: 0,
+      total: finalTotal,
+      amountPaid: totalPaid,
+      change: Math.max(totalPaid - finalTotal, 0),
+      paymentMethod,
+    };
+  };
+
+  const finalizeSale = (receipt: ReceiptData) => {
+    dispatch(clearCart());
+    onSaleComplete?.(receipt);
+    onClose();
+  };
+
+  const submitSale = async (payload: Record<string, unknown>) => {
+    setIsProcessing(true);
+
+    try {
+      const res = await api.post('/sales/create/', payload, {
+        headers: { 'X-Idempotency-Key': idempotencyKey },
+      });
+
+      const receipt = buildReceiptPayload(res.data?.id);
+
+      if (res.data.warning) {
+        // Keep the cashier on a simple warning. Pressing Okay continues to the
+        // receipt popup automatically.
+        setPendingWarningSale({
+          receipt,
+          message: 'Sale posted, but journal entry skipped.',
+        });
+        return;
+      }
+
+      toast.success('Sale completed successfully.');
+      finalizeSale(receipt);
+    } catch (err: any) {
+      // --- OFFLINE FALLBACK INTERCEPTION ---
+      if (!navigator.onLine || err.code === 'ERR_NETWORK' || err.message === 'Network Error') {
+        console.warn('Network disconnected. Saving order to local IndexedDB...');
+        try {
+          await saveOfflineOrder(payload);
+          toast.info('You are offline. The order was saved locally and will sync when the internet returns.');
+          finalizeSale(buildReceiptPayload());
+        } catch (dbErr) {
+          console.error('Failed to save offline order:', dbErr);
+          toast.error('We could not save this order offline. Please try again.');
+        }
+      } else {
+        toast.error(
+          getApiErrorMessage(err, 'We could not complete this sale. Please try again.')
+        );
+      }
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
   const handleCheckout = async () => {
     if (isLoadingSettings) {
-      alert('Loading payment settings. Please try again in a moment.');
+      toast.info('Payment settings are still loading. Please try again in a moment.');
       return;
     }
 
     // Underpayment is only valid for a credit sale.
     if (totalPaid < finalTotal && !isCreditSale) {
-      alert('Full payment is required unless it is a Credit Sale.');
+      toast.error('Full payment is required unless this is a Credit Sale.');
       return;
     }
 
     if (isCreditSale && !selectedCustomer) {
-      alert('A customer must be selected for a Credit Sale.');
+      toast.error('Please select a customer for a Credit Sale.');
       return;
     }
 
     // Overpayment rules are tenant-specific.
     if (overpayment > 0) {
       if (isCreditSale) {
-        alert('Overpayment is not available on Credit Sales.');
+        toast.error('Overpayment is not available on Credit Sales.');
         return;
       }
 
       if (!allowOverpayment) {
-        alert(
+        toast.error(
           `This business does not allow overpayment. Maximum payment is ₦${finalTotal.toLocaleString()}.`
         );
         return;
@@ -187,7 +277,7 @@ const PaymentModal: React.FC<Props> = ({ total, discountAmount=0, onClose }) => 
 
       // Change can only come from cash.
       if (cashTendered < overpayment) {
-        alert(
+        toast.error(
           `Overpayment requires cash change. Cash tendered is ₦${cashTendered.toLocaleString()}, ` +
           `but change due is ₦${overpayment.toLocaleString()}.`
         );
@@ -196,11 +286,11 @@ const PaymentModal: React.FC<Props> = ({ total, discountAmount=0, onClose }) => 
     }
 
     if (isCreditSale && selectedCustomer && (Number(selectedCustomer.current_debt) + balance > Number(selectedCustomer.credit_limit))) {
-      alert(`This credit sale exceeds ${selectedCustomer.name}'s credit limit of ₦${selectedCustomer.credit_limit.toLocaleString()}`);
+      toast.error(
+        `This credit sale exceeds ${selectedCustomer.name}'s credit limit of ₦${selectedCustomer.credit_limit.toLocaleString()}.`
+      );
       return;
     }
-
-    setIsProcessing(true);
 
     // When overpayment is allowed, deduct the change ONLY from Cash payment lines.
     let remainingChangeToDeduct = canGiveChange ? overpayment : 0;
@@ -238,39 +328,39 @@ const PaymentModal: React.FC<Props> = ({ total, discountAmount=0, onClose }) => 
         }))
     };
 
-    try {
-        const res = await api.post('/sales/create/', payload, {headers:{'X-Idempotency-Key': idempotencyKey}});
-    
-        
-        // --- TODO: TRIGGER RECEIPT PRINTING HERE ---
-        if (res.data.warning) {
-            alert(`Payment Successful!\n\n⚠️ SYSTEM WARNING:\n${res.data.warning}`);
-        } else {
-            alert('Payment Successful!');
-        }
-        
-        dispatch(clearCart());
-        onClose();
-
-    } catch (err: any) {
-        // --- OFFLINE FALLBACK INTERCEPTION ---
-        if (!navigator.onLine || err.code === 'ERR_NETWORK' || err.message === 'Network Error') {
-            console.warn("Network disconnected. Saving order to local IndexedDB...");
-            try {
-                await saveOfflineOrder(payload);
-                alert("You are offline! Order has been saved locally and will sync when the internet returns.");
-                dispatch(clearCart());
-                onClose();
-            } catch (dbErr) {
-                console.error("Failed to save offline order:", dbErr);
-                alert("Critical Error: Could not save order offline.");
-            }
-        } else {
-            alert(`Checkout failed: ${err.response?.data?.message || err.message}`);
-        }
-    } finally {
-        setIsProcessing(false);
+    if (!navigator.onLine) {
+      await submitSale(payload);
+      return;
     }
+
+    // Check accounting setup before the sale. In soft mode a warning is shown
+    // after the sale completes (no "Continue Anyway" step for sales). In strict
+    // mode a missing mapping blocks the sale with a clear message.
+    try {
+      const preflight = await api.post('/sales/accounting/preflight/', {
+        payment_methods: formattedPayments.map((payment) => payment.method),
+        has_credit: isCreditSale && balance > 0,
+        has_discount: Number(discountAmount) > 0,
+      });
+
+      if (preflight.data.blocking) {
+        toast.error(
+          preflight.data.error ||
+            'Accounting setup is incomplete. Ask an admin to finish Accounting Settings before recording this sale.'
+        );
+        return;
+      }
+    } catch (err: any) {
+      toast.error(
+        getApiErrorMessage(
+          err,
+          'We could not check your accounting setup. Please try again before completing the sale.'
+        )
+      );
+      return;
+    }
+
+    await submitSale(payload);
   };
   const safeCustomers = Array.isArray(customers) ? customers : [];
   const filteredCustomers = safeCustomers.filter(c => 
@@ -510,7 +600,7 @@ const PaymentModal: React.FC<Props> = ({ total, discountAmount=0, onClose }) => 
             </button>
             <button 
                 onClick={handleCheckout}
-                disabled={isProcessing || isLoadingSettings || (isCreditSale && !selectedCustomer) || hasInvalidOverpayment} 
+                disabled={isProcessing || isLoadingSettings || (isCreditSale && !selectedCustomer) || hasInvalidOverpayment}
                 className={`flex-1 py-3 rounded-lg font-bold text-white shadow-lg transition-colors ${
                     isCreditSale 
                         ? 'bg-orange-500 hover:bg-orange-600' 
@@ -530,6 +620,30 @@ const PaymentModal: React.FC<Props> = ({ total, discountAmount=0, onClose }) => 
         </div>
 
       </div>
+
+      {/* Accounting warning: cashier sees a simple message, presses Okay, then the receipt prints */}
+      {pendingWarningSale && (
+        <div className="fixed inset-0 z-[80] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-sm p-6 text-center">
+            <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-amber-100 text-amber-700 text-xl font-black">
+              !
+            </div>
+            <h3 className="text-lg font-bold text-gray-900">Sale completed</h3>
+            <p className="mt-2 text-sm text-gray-600">{pendingWarningSale.message}</p>
+            <button
+              type="button"
+              onClick={() => {
+                const receipt = pendingWarningSale.receipt;
+                setPendingWarningSale(null);
+                finalizeSale(receipt);
+              }}
+              className="mt-5 w-full rounded-xl bg-blue-600 px-4 py-3 text-sm font-bold text-white hover:bg-blue-700 transition-colors"
+            >
+              Okay
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

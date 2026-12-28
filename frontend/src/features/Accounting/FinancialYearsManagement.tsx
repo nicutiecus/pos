@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
+import { toast } from 'sonner';
 import api from '../../api/axiosInstance';
+import { getApiErrorMessage } from '../../utils/apiError';
 import { isAxiosError } from 'axios';
 
 // --- Interfaces ---
@@ -62,11 +64,10 @@ const FinancialYearsManagement: React.FC = () => {
       setShowForm(false);
       fetchYears(); // Refresh the list
     } catch (err) {
-      if (isAxiosError(err)) {
-        setFeedback({ type: 'error', message: err.response?.data?.error || 'Failed to create financial year.' });
-      } else {
-        setFeedback({ type: 'error', message: 'An unexpected error occurred.' });
-      }
+      setFeedback({
+        type: 'error',
+        message: getApiErrorMessage(err, 'We could not create the financial year. Please try again.'),
+      });
     } finally {
       setIsSubmitting(false);
       setTimeout(() => setFeedback(null), 5000);
@@ -75,7 +76,7 @@ const FinancialYearsManagement: React.FC = () => {
 
   const handleTogglePeriod = async (periodId: number, currentStatus: string, yearIsClosed: boolean) => {
     if (yearIsClosed) {
-      alert("Cannot modify periods in a closed financial year.");
+      toast.error("You cannot modify periods in a closed financial year.");
       return;
     }
 
@@ -91,7 +92,9 @@ const FinancialYearsManagement: React.FC = () => {
       fetchYears(); // Refresh data to show new status
     } catch (err) {
       if (isAxiosError(err)) {
-        alert(`Failed to update period: ${err.response?.data?.error || err.message}`);
+        toast.error(
+          getApiErrorMessage(err, 'We could not update this accounting period. Please try again.')
+        );
       }
     }
   };
@@ -107,7 +110,9 @@ const FinancialYearsManagement: React.FC = () => {
       fetchYears();
     } catch (err) {
       if (isAxiosError(err)) {
-        alert(`Year-End Close failed: ${err.response?.data?.error || err.message}`);
+        toast.error(
+          getApiErrorMessage(err, 'We could not close this financial year. Please try again.')
+        );
       }
     }
   };

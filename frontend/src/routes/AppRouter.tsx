@@ -58,6 +58,8 @@ import AccountsDetails from '../features/Accounting/AccountsDetails';
 import GeneralLedger from '../features/Accounting/GeneralLedger';
 import AccountsReceivable from '../features/Accounting/AccountsReceivable';
 import AccountsPayable from '../features/Accounting/AccountsPayable';
+import BadDebtWriteOffs from '../features/Accounting/BadDebtWriteOffs';
+import BadDebtWriteOffDetail from '../features/Accounting/BadDebtWriteOffDetail';
 import CashBankAccounts from '../features/Accounting/CashBankAccounts';
 import AccountingSettings from '../features/Accounting/AccountingSettings';
 import FinancialReports from '../features/Accounting/Financialreports';
@@ -126,6 +128,8 @@ const AppRouter: React.FC = () => {
              <Route path = "accounting/accounts/:id" element={<AccountsDetails/>} />
              <Route path = "accounting/general-ledger" element={<GeneralLedger/>}/>
              <Route path = "accounting/receivables" element={<AccountsReceivable/>}/>
+             <Route path = "accounting/write-offs" element={<BadDebtWriteOffs/>}/>
+             <Route path = "accounting/write-offs/:id" element={<BadDebtWriteOffDetail/>}/>
              <Route path = "accounting/payables" element={<AccountsPayable/>}/>
              <Route path = "accounting/cash-bank" element={<CashBankAccounts/>}/>
              <Route path = "accounting/settings" element={<AccountingSettings/>}/>
@@ -194,6 +198,8 @@ const AppRouter: React.FC = () => {
     {/* Placeholder for staff management */}
     <Route path="cashiers" element={<div className="p-8">Cashier Management coming soon...</div>} />
     <Route path ="customers" element={<CustomerManagement/>}/>
+    <Route path="accounting/write-offs" element={<BadDebtWriteOffs/>} />
+    <Route path="accounting/write-offs/:id" element={<BadDebtWriteOffDetail/>} />
     
     
   </Route>

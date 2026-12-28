@@ -33,6 +33,14 @@ const ShiftGuard: React.FC<ShiftGuardProps> = ({ children }) => {
       
       if (response.data.status === 'active') {
         localStorage.setItem('shift_code', response.data.shift_code);
+        // Restore the branch for admins whose login payload has no branch_id.
+        // Without this the POS catalog falls back to "offline mode".
+        if (response.data.branch_id) {
+          localStorage.setItem('branchId', String(response.data.branch_id));
+        }
+        if (response.data.branch_name) {
+          localStorage.setItem('branchName', response.data.branch_name);
+        }
         setHasActiveShift(true);
       } else {
         setHasActiveShift(false);
@@ -94,10 +102,16 @@ const ShiftGuard: React.FC<ShiftGuardProps> = ({ children }) => {
       // Save the newly generated shift code
       localStorage.setItem('shift_code', response.data.shift_code);
       
-      // If Admin, lock in their selected branch for the duration of this shift
-      // This is crucial so the ProductGrid loads the correct inventory!
-      if (userRole === 'Tenant_Admin') {
-          localStorage.setItem('branchId', finalBranchId);
+      // Lock in the operating branch for the duration of this shift. Tenant
+      // Admins are not assigned to a branch, so this is what the POS catalog
+      // and stock endpoints use.
+      const responseBranchId = response.data.branch_id || finalBranchId;
+      localStorage.setItem('branchId', String(responseBranchId));
+      if (response.data.branch_name) {
+        localStorage.setItem('branchName', response.data.branch_name);
+      } else if (userRole === 'Tenant_Admin') {
+        const chosen = branches.find((b) => String(b.id) === String(finalBranchId));
+        if (chosen) localStorage.setItem('branchName', chosen.name);
       }
 
       setHasActiveShift(true);

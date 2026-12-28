@@ -1,4 +1,5 @@
 import React, { useState, useEffect, type ChangeEvent, type FormEvent } from 'react';
+import { toast } from 'sonner';
 import api from '../../api/axiosInstance';
 import { isAxiosError } from 'axios';
 import ChangePasswordModal from './ChangePasswordModal';
@@ -137,7 +138,7 @@ const UserManagement: React.FC = () => {
         )
       );
     } catch (err: any) {
-      alert(`Failed to ${actionText} user: ${err.response?.data?.message || err.message}`);
+      toast.error(`We could not ${actionText} this user: ${err.response?.data?.message || err.message}`);
     }
   };
 

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { toast } from 'sonner';
 import api from '../../api/axiosInstance';
 import { useReactToPrint } from 'react-to-print';
 //import { Link } from 'react-router-dom';
@@ -18,8 +19,8 @@ interface ShiftSummary {
 
   breakdown:
   {new_sales_cash: number;
-    debt_recovery_cash: number
-
+    debt_recovery_cash: number;
+    bad_debt_recovery_cash?: number;
   };
 }
 
@@ -63,9 +64,10 @@ const ShiftClosing: React.FC<Props> = ({ onCancel, onLogout }) => {
   // --- NEW: Calculations ---
   const salesCash = Number(shiftData?.breakdown.new_sales_cash || 0);
   const debtCash = Number(shiftData?.breakdown.debt_recovery_cash || 0);
+  const badDebtRecoveryCash = Number(shiftData?.breakdown.bad_debt_recovery_cash || 0);
   
-  // Total expected cash is now Sales Cash + Debt Cash
-  const totalExpectedCash = salesCash + debtCash; 
+  // Total expected cash is Sales Cash + Debt Cash + Bad Debt Recovery Cash
+  const totalExpectedCash = salesCash + debtCash + badDebtRecoveryCash;
   
   const discrepancy = Number(declaredCash || 0) - totalExpectedCash;
   const isShort = discrepancy < 0;
@@ -81,7 +83,7 @@ const ShiftClosing: React.FC<Props> = ({ onCancel, onLogout }) => {
     if (!shiftData) return;
     
     if (declaredCash === '') {
-        alert("You must declare the physical cash counted in the drawer.");
+        toast.error("Please enter the physical cash counted in the drawer.");
         return;
     }
 
@@ -103,7 +105,7 @@ const ShiftClosing: React.FC<Props> = ({ onCancel, onLogout }) => {
       setTimeout(() => handlePrint(), 300); 
       
     } catch (err: any) {
-      alert(`Failed to close shift: ${err.response?.data?.message || err.message}`);
+      toast.error(`We could not close the shift: ${err.response?.data?.message || err.message}`);
     } finally {
       setIsSubmitting(false);
     }
@@ -201,6 +203,12 @@ const ShiftClosing: React.FC<Props> = ({ onCancel, onLogout }) => {
                             <div className="flex justify-between items-center py-2 border-b border-gray-100">
                                 <span className="text-gray-600">Debt Cash</span>
                                 <span className="font-bold text-gray-900">₦{debtCash.toLocaleString()}</span>
+                            </div>
+
+                            <div className="text-xs font-bold text-gray-400 uppercase tracking-wider mt-6 mb-2">Bad Debt Recovery</div>
+                            <div className="flex justify-between items-center py-2 border-b border-gray-100">
+                                <span className="text-gray-600">Bad Debt Recovery Cash</span>
+                                <span className="font-bold text-gray-900">₦{badDebtRecoveryCash.toLocaleString()}</span>
                             </div>
                         
                       
@@ -311,6 +319,12 @@ const ShiftClosing: React.FC<Props> = ({ onCancel, onLogout }) => {
                 <div className="flex justify-between"><span>POS/Card:</span> <span>₦{Number(shiftData?.debt_pos || 0).toLocaleString()}</span></div>
                 <div className="flex justify-between"><span>Transfer:</span> <span>₦{Number(shiftData?.debt_transfer || 0).toLocaleString()}</span></div>
                 <div className="flex justify-between"><span>Cash:</span> <span>₦{debtCash.toLocaleString()}</span></div>
+            </div>
+
+            {/* PRINT: Bad Debt Recovery Breakdown */}
+            <div className="border-b border-black border-dashed pb-2 mb-2 space-y-1 text-[10px]">
+                <div className="font-bold mb-1">BAD DEBT RECOVERY:</div>
+                <div className="flex justify-between"><span>Cash:</span> <span>₦{badDebtRecoveryCash.toLocaleString()}</span></div>
             </div>
 
             {/* PRINT: Final Cash Math */}
