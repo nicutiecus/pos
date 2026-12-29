@@ -1,14 +1,14 @@
 # sales/views.py
 from rest_framework import viewsets, filters
 from rest_framework.permissions import IsAuthenticated
-from .models import Customer
-from .serializers import CustomerSerializer
-from .pagination import StandardResultsSetPagination
-from django.db.models.functions import Coalesce
-from django.db.models import Sum,Q, F
-from decimal import Decimal
 from rest_framework.decorators import action
 from rest_framework.response import Response
+from decimal import Decimal
+from django.db.models import Sum, Q, F, Value, DecimalField
+from django.db.models.functions import Coalesce, Greatest, Least
+from .models import Customer, CustomerLedger
+from .serializers import CustomerSerializer
+from .pagination import StandardResultsSetPagination
 
 class CustomerViewSet(viewsets.ModelViewSet):
     serializer_class = CustomerSerializer
@@ -41,21 +41,53 @@ class CustomerViewSet(viewsets.ModelViewSet):
             target_branch_id = branch_id_param
 
         if target_branch_id:
+            dec_field = DecimalField(max_digits=12, decimal_places=2)
+            zero = Value(Decimal('0.00'), output_field=dec_field)
+
             query = query.annotate(
-                branch_sales_and_reversals=Coalesce(Sum('ledger_entries__amount', filter=Q(
-                    ledger_entries__branch_id=target_branch_id,
-                    ledger_entries__transaction_type__in=['Sale','Reversal']
-                )), Decimal('0.00')),
-                branch_payments_returns=Coalesce(Sum('ledger_entries__amount', filter=Q(
-                    ledger_entries__branch_id=target_branch_id,
-                    ledger_entries__transaction_type__in=['Payment', 'Return','Void Sale']
-                )), Decimal('0.00'))
+                branch_sales_and_reversals=Coalesce(
+                    Sum(
+                        'ledger_entries__amount',
+                        filter=Q(
+                            ledger_entries__branch_id=target_branch_id,
+                            ledger_entries__transaction_type__in=[
+                                CustomerLedger.TransactionType.SALE,
+                                CustomerLedger.TransactionType.REVERSAL,
+                                CustomerLedger.TransactionType.BAD_DEBT_REVERSAL,
+                            ],
+                        ),
+                    ),
+                    zero,
+                    output_field=dec_field,
+                ),
+                branch_payments_returns=Coalesce(
+                    Sum(
+                        'ledger_entries__amount',
+                        filter=Q(
+                            ledger_entries__branch_id=target_branch_id,
+                            ledger_entries__transaction_type__in=[
+                                CustomerLedger.TransactionType.PAYMENT,
+                                CustomerLedger.TransactionType.RETURN,
+                                CustomerLedger.TransactionType.VOID_SALE,
+                                CustomerLedger.TransactionType.BAD_DEBT_WRITE_OFF,
+                            ],
+                        ),
+                    ),
+                    zero,
+                    output_field=dec_field,
+                ),
             ).annotate(
-                # Branch Debt = (Total Branch Sales) - (Total Branch Payments + Returns)
-                calculated_branch_debt=F('branch_sales_and_reversals') - F('branch_payments_returns')
+                # Branch Debt = max(0, min(Branch Debits - Branch Credits, Global current_debt))
+                calculated_branch_debt=Greatest(
+                    zero,
+                    Least(
+                        F('branch_sales_and_reversals') - F('branch_payments_returns'),
+                        F('current_debt'),
+                    ),
+                    output_field=dec_field,
+                )
             )
         else:
-            # If an Admin views all branches at once, just fallback to global debt
             query = query.annotate(
                 calculated_branch_debt=F('current_debt')
             )
