@@ -174,6 +174,9 @@ const AdminLayout: React.FC = () => {
                 <Link to="/admin/accounting/settings" className="p-2 text-sm text-gray-400 hover:text-white hover:bg-gray-800 rounded transition-colors">
                   Accounting Settings
                 </Link>
+                 <Link to="/admin/accounting/bad-debts" className="p-2 text-sm text-gray-400 hover:text-white hover:bg-gray-800 rounded transition-colors">
+                  Bad Debts
+                </Link>
                 
                 
               </div>
