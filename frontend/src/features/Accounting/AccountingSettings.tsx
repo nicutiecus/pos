@@ -22,6 +22,7 @@ interface DefaultAccounts {
   default_inventory_in_transit_account: string;
   default_bad_debt_expense_account: string;
   default_bad_debt_recovery_account: string;
+  default_retained_earnings_account: string;
 
   
 }
@@ -55,6 +56,7 @@ const AccountingSettings: React.FC = () => {
     default_inventory_in_transit_account: '',
     default_bad_debt_expense_account: '',
     default_bad_debt_recovery_account: '',
+    default_retained_earnings_account: '',
   });
   const [typeCodes, setTypeCodes] = useState<AccountTypeCodes>({
     asset_prefix: '1000',
@@ -90,6 +92,7 @@ const AccountingSettings: React.FC = () => {
           default_inventory_loss_account: data.default_inventory_loss_account?.toString() || '',
           default_bad_debt_expense_account: data.default_bad_debt_expense_account?.toString() || '',
           default_bad_debt_recovery_account: data.default_bad_debt_recovery_account?.toString() || '',
+          default_retained_earnings_account: data.default_retained_earnings_account?.toString() || '',
 
         });
         setTypeCodes(settingsRes.data.account_type_codes || {
@@ -341,7 +344,7 @@ const AccountingSettings: React.FC = () => {
               
                <div>
                 <label className="block text-sm font-bold text-gray-700 mb-1"> Bad debt Write-Off</label>
-                <p className="text-xs text-gray-500 mb-2">Default destination for disounts at sale </p>
+                <p className="text-xs text-gray-500 mb-2">Default destination for bad debts </p>
                 <select 
                   value={defaultAccounts.default_bad_debt_expense_account || ''} 
                   onChange={(e) => setDefaultAccounts({...defaultAccounts, default_bad_debt_expense_account: e.target.value})}
@@ -356,10 +359,26 @@ const AccountingSettings: React.FC = () => {
               
                <div>
                 <label className="block text-sm font-bold text-gray-700 mb-1"> Bad Debt Recovery</label>
-                <p className="text-xs text-gray-500 mb-2">Default destination for disounts at sale </p>
+                <p className="text-xs text-gray-500 mb-2">Default destination for bad debt recovery </p>
                 <select 
                   value={defaultAccounts.default_bad_debt_recovery_account || ''} 
                   onChange={(e) => setDefaultAccounts({...defaultAccounts, default_bad_debt_recovery_account: e.target.value})}
+                  className="w-full border border-gray-300 p-2.5 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none text-sm"
+                >
+                  <option value="">Select Account...</option>
+                  {availableAccounts.map(acc => (
+                    <option key={acc.id} value={acc.id.toString()}>{acc.code} - {acc.name}</option>
+                  ))}
+                </select>
+              </div>
+
+              
+               <div>
+                <label className="block text-sm font-bold text-gray-700 mb-1"> Retained Earnings</label>
+                <p className="text-xs text-gray-500 mb-2">Default destination for retained earnings </p>
+                <select 
+                  value={defaultAccounts.default_retained_earnings_account || ''} 
+                  onChange={(e) => setDefaultAccounts({...defaultAccounts, default_retained_earnings_account: e.target.value})}
                   className="w-full border border-gray-300 p-2.5 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none text-sm"
                 >
                   <option value="">Select Account...</option>

@@ -6,7 +6,8 @@ from .apis import (
     JournalEntryDetailApi, 
     JournalEntryReverseApi, GeneralLedgerApi, TrialBalanceApi, ReceivableListApi, ReceivableDetailApi,
     PayableListApi, PayableDetailApi, CashBankApi, ProfitLossReportApi, BalanceSheetReportApi,
-    CashFlowReportApi, TaxReportApi, AccountingSettingsApi, FinancialYearApi, AccountingPeriodApi
+    CashFlowReportApi, TaxReportApi, AccountingSettingsApi, FinancialYearApi, AccountingPeriodApi,
+    YearEndCloseApi
 )
 
 urlpatterns = [
@@ -30,6 +31,7 @@ urlpatterns = [
     path('settings/', AccountingSettingsApi.as_view(), name='accounting-settings'),
     path('financial-years/', FinancialYearApi.as_view(), name='financial-years'),
     path('periods/<int:period_id>/', AccountingPeriodApi.as_view(), name='period-update'),
+    path('financial-years/<int:financial_year_id>/close/', YearEndCloseApi.as_view(), name='fiancial-year-end-close' )
 
         
 ]
